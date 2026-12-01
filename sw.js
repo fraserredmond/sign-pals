@@ -1,5 +1,5 @@
 /* Sign Pals – offline support. Always fetches the latest files when online and keeps a copy for offline use. */
-const VERSION = 'sign-pals-v22';
+const VERSION = 'sign-pals-v23';
 const FILES = ['./', './index.html', './css/app.css', './manifest.webmanifest', './vendor/three.min.js', './js/skeleton.js', './js/solver.js', './js/words.js', './js/characters.js', './js/stage.js', './js/signs-compiled.js', './js/personal.js', './js/app.js', './js/games.js', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

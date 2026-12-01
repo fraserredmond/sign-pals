@@ -698,6 +698,7 @@
         <li>Give an AI that can read pictures (e.g. Claude) the template and one stage’s drawings (one zip) at a time, with this instruction: <button class="b soft" id="mkCopy" style="margin-top:4px">Copy instruction</button><span id="mkCopyOut"></span></li>
         <li>Save the AI’s reply as a file, upload it and choose <b>Add to your set</b>. Repeat steps 5–6 for each stage: <label class="b soft" style="cursor:pointer;margin-top:4px">Upload set<input type="file" id="persFile" accept=".json,.txt,.md,application/json,text/plain" hidden></label> or paste it: <textarea id="persPasteText" rows="2" placeholder="Paste the reply here" style="margin-top:6px"></textarea><button class="b soft" id="persPasteGo" style="margin-top:6px">Use pasted set</button></li>
         <li>To use the set on another device: Grown-ups → <b>Download backup</b> here, then <b>Restore from file</b> there. (This copies everything, including Our words.)</li>
+        <li>Review every sign for accuracy: play each one and compare it with its drawing, as AI makes mistakes. Fix any that are wrong with <b>Adjust sign</b>.</li>
       </ol>
       <div id="persOut"></div>
       </div>`;
