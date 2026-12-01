@@ -1,0 +1,7 @@
+<!DOCTYPE html><html><body style="margin:0;background:#cde"><div id="g" style="display:grid;grid-template-columns:repeat(5,200px)"></div>
+<script src="../vendor/three.min.js"></script><script src="../js/skeleton.js"></script><script src="../js/characters.js"></script><script src="../js/stage.js"></script>
+<script>
+const g=document.getElementById('g');
+for(const T of CHARS.TYPES)for(const v of T.variants){const i=new Image();i.src=STAGE.thumbnail({type:T.id,variant:v.id},200);g.appendChild(i)}
+document.title='done';
+</script></body></html>

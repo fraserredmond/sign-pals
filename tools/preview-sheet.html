@@ -1,0 +1,16 @@
+<!DOCTYPE html><html><body style="margin:0;background:#fff;font:bold 15px sans-serif"><div id="g" style="display:grid;grid-template-columns:repeat(3,auto);gap:4px"></div>
+<script src="../vendor/three.min.js"></script><script src="../js/skeleton.js"></script><script src="../js/characters.js"></script><script src="../js/signs-compiled.js"></script><script src="../private/signs-personal-preview.js"></script>
+<script>
+const qs=new URLSearchParams(location.search),lang=qs.get('lang')||'uk',st=+(qs.get('start')||0),n=+(qs.get('n')||36),sz=+(qs.get('sz')||130),ids=(qs.get('ids')||'').split(',').filter(Boolean),yaw=+(qs.get('yaw')||0);
+const set=lang==='personal'&&window.SIGNPALS_PERSONAL?Object.assign({},SIGNS_COMPILED[SIGNPALS_PERSONAL.base],SIGNPALS_PERSONAL.signs):SIGNS_COMPILED[lang],list=(ids.length?ids:Object.keys(set)).slice(ids.length?0:st,ids.length?999:st+n);
+const R=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});R.setSize(sz,sz,false);R.setClearColor('#e8f2ff');
+const scene=new THREE.Scene();scene.add(new THREE.HemisphereLight('#fff3e2','#7f8fb8',.7));const kl=new THREE.DirectionalLight('#fff',.8);kl.position.set(2,4,4);scene.add(kl);
+const rig=CHARS.build({type:'clay',variant:'pip'});scene.add(rig.root);const cam=new THREE.PerspectiveCamera(30,1,.1,20);
+const g=document.getElementById('g');
+for(const id of list){const s=set[id];const cell=document.createElement('div');cell.style.cssText='display:flex;align-items:center;border:1px solid #ccc';
+ const lab=document.createElement('div');lab.style.cssText='width:86px;padding:2px;word-break:break-word';lab.textContent=id.replace(/^\w+-/,'');cell.appendChild(lab);
+ const P=s.keys.map(k=>k.p);const pick=P.length<=3?P:[P[0],P[Math.floor((P.length-1)/2)],P[P.length-1]];
+ for(const p of pick){SK.applyPose(rig.J,SK.resolve(p));rig.root.rotation.y=yaw*Math.PI/180;cam.position.set(0,1.62,3.0);cam.lookAt(0,1.5,0);R.render(scene,cam);const im=new Image();im.src=R.domElement.toDataURL();cell.appendChild(im)}
+ g.appendChild(cell)}
+document.title='done';
+</script></body></html>

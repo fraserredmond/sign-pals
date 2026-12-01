@@ -1,0 +1,10 @@
+node_modules/
+*.log
+.DS_Store
+# personal data: the starting record stays on this computer only
+js/seed.js
+# admin/review mode: only on this computer
+js/admin.js
+# personal sign set (e.g. matched to school signing): private, never published
+js/signs-personal.js
+private/

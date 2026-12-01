@@ -1,0 +1,8 @@
+{
+  "name": "sign-pals",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Family app for learning signs with an animated 3D character",
+  "scripts": { "compile": "node tools/compile-signs.js" },
+  "devDependencies": { "three": "0.128.0" }
+}
