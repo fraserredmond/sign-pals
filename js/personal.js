@@ -3,13 +3,14 @@
    1. download a set as an "instructions" file (plain JSON that explains its own format),
    2. ask an AI (or edit by hand) to change the signs to match the signing they use,
    3. upload the result. Changed signs are turned into animations on this device.
-   A private file js/signs-personal.js (git-ignored) can also hold a set: window.SIGNPALS_PERSONAL = {...}. */
+   The set is kept in this browser and in backups, never in the app's files. */
 (function (G) {
   'use strict';
   const SRC_FILES = ['js/signs-src.js', 'js/signs-uk.js', 'js/signs-uk-review.js', 'js/signs-asl.js', 'js/signs-asl-review.js'];
   const POINTS = ['palm', 'back', 'heel', 'side', 'edge', 'knuckles', 'index', 'middle', 'tips', 'pinky', 'thumb'];
   const DIRWORDS = ['up', 'down', 'fwd', 'back', 'in', 'out'];
-  const ADJ = ['dws', 'dfore', 'dwb', 'delbow', 'dfwd', 'dside', 'dtwist'];
+  const WIG = ['fore', 'wb', 'ws'];
+  const ADJ = ['dws', 'dfore', 'dwb', 'delbow', 'dfwd', 'dside', 'dtwist'].concat(WIG);
   const FACE = { smile: [-1, 1], brow: [-1, 1], open: [0, 1] }, HEAD = { nod: [-30, 30], turn: [-50, 50], tilt: [-25, 25] }, BODY = { lean: [-15, 25], turn: [-50, 50], hop: [0, .3] };
   const LMTEXT = {
     top: 'top of the head', forehead: 'forehead', temple: 'side of the forehead (temple), signing hand’s side', eye: 'just under the eye, signing hand’s side', eyes: 'between the eyes',
@@ -84,7 +85,8 @@
           palm: 'Which way the palm faces – direction words joined with "-", e.g. "down", "fwd", "in", "down-in", "back-up".',
           fing: 'Which way the fingers point (the direction from wrist to fingertips) – direction words like "up", "fwd", "fwd-out".',
           o: 'Optional nudge from the spot, in metres: [out, up, forward]. "out" is towards the hand’s own side. Typical values -0.15..0.15, never beyond -0.8..0.8; e.g. [0, 0.05, 0] is 5 cm higher.',
-          adjust: 'Optional fine-tuning in degrees after positioning: ' + ADJ.join(', ') + ' (wrist side-to-side, forearm twist, wrist bend, elbow, shoulder forward, shoulder out, upper-arm twist). Rarely needed.'
+          wristMovement: 'Optional small wrist movement, in degrees either side of the pose: "fore" twists the forearm (like turning a key), "wb" nods the hand at the wrist, "ws" tilts it side to side (like a wave). For a shake, twist or nod, repeat the same key with the value going +15, -15, +15, -15 (d about 150–220).',
+          adjust: 'Optional fine-tuning in degrees after positioning: ' + ADJ.filter(a => !WIG.includes(a)).join(', ') + ' (wrist side-to-side, forearm twist, wrist bend, elbow, shoulder forward, shoulder out, upper-arm twist). Rarely needed.'
         },
         directionWords: { up: 'up', down: 'down', fwd: 'away from the signer’s body (towards the viewer)', back: 'towards the signer’s body', in: 'across towards the middle of the body', out: 'towards the hand’s own side' },
         handPoints: POINTS,
@@ -94,6 +96,7 @@
           'Taps: repeat the touching key, with an in-between key lifted about 0.05 up (o) and short d/h such as d 170, h 30.',
           'Circles: 4 keys going round (e.g. o changes by 0.04 in two directions), d about 160 each.',
           'Back and forth: alternate two keys 2–3 times with d about 220.',
+          'Shake, twist or nod: keep the key the same and alternate "fore", "wb" or "ws" (see hand.wristMovement).',
           'Two-handed mirror signs: write R and set "L":"sym".'
         ],
         example: { id: 'need-drink', word: 'Drink', howSure: 5, description: 'C hand tips towards the mouth like drinking from a cup.', note: '', keys: [{ R: { hs: 'C', at: 'chin', palm: 'in', fing: 'up', o: [0, -.04, .06] }, d: 450, h: 50 }, { R: { hs: 'C', at: 'mouth', palm: 'in', fing: 'up-back', o: [0, -.02, .04] }, d: 350, h: 300, head: { nod: -8 } }] }
@@ -174,6 +177,7 @@
         if (s.checked === true) { out.sameIds.push(id); out.checkedSame.push(id); continue; } // compared and the movement matches: only mark it checked
         if (src.desc === (b0.desc || '') && src.note === (b0.note || '') && src.conf === b0.conf) { out.sameIds.push(id); if (s.checked === true) out.checkedSame.push(id); else out.same++; continue; }
       }
+      if (s.checked === false) src.unchecked = true; // changed, but the file says it was never compared with the source
       if (s.versionLabel) src.vlabel = String(s.versionLabel).slice(0, 40);
       out.ok.push({ id, src });
     }
@@ -188,7 +192,7 @@
       const t0 = performance.now();
       while (i < items.length && performance.now() - t0 < 40) {
         const it = items[i++];
-        try { const r = SOLVER.compileSign(skel, it.src); res[it.id] = { keys: r.keys, conf: it.src.conf, desc: it.src.desc, note: it.src.note, vlabel: it.src.vlabel || '', src: round(it.src) }; }
+        try { const r = SOLVER.compileSign(skel, it.src); res[it.id] = { keys: r.keys, conf: it.src.conf, desc: it.src.desc, note: it.src.note, vlabel: it.src.vlabel || '', src: round(it.src) }; if (it.src.unchecked) res[it.id].unchecked = true; }
         catch (e) { fails.push({ id: it.id, errs: [e.message] }); }
       }
       onProgress(i, items.length);
@@ -196,9 +200,5 @@
     };
     setTimeout(step, 30);
   }
-  /* the private file format, for keeping a set with the project files (js/signs-personal.js) */
-  function privateFile(set) {
-    return '/* Personal sign set – keep this file private (it is listed in .gitignore). Made ' + new Date().toISOString().slice(0, 10) + ' */\nwindow.SIGNPALS_PERSONAL = ' + JSON.stringify({ name: set.name, base: set.base, made: set.made || Date.now(), signs: set.signs }) + ';\n';
-  }
-  G.PERSONAL = { loadSource, instructions, parseText, check, compile, privateFile };
+  G.PERSONAL = { loadSource, instructions, parseText, check, compile };
 })(window);

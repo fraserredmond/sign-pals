@@ -33,10 +33,20 @@
     if (!Array.isArray(out.progress.custom)) out.progress.custom = [];
     return out;
   }
-  let D; try { D = merge(JSON.parse(localStorage.getItem(LS) || 'null') || fresh()); } catch (e) { D = fresh(); }
+  let D, blank = false; try { const t = localStorage.getItem(LS); blank = !t; D = merge(JSON.parse(t || 'null') || fresh()); } catch (e) { D = fresh(); blank = true; }
   let saveT = 0;
-  function save() { D.updated = Date.now(); clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { toast('Couldn’t save on this device – export a backup from Settings'); } }, 250); }
-  addEventListener('pagehide', () => { if (saveT) { clearTimeout(saveT); try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { } } });
+  function flush() { clearTimeout(saveT); saveT = 0; try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { toast('Couldn’t save on this device – download a backup from Settings'); } if (window.SYNC) SYNC.changed(); }
+  function save() { D.updated = Date.now(); clearTimeout(saveT); saveT = setTimeout(flush, 250); }
+  /* save straight away when the app is closed or put in the background (only if something is waiting, so an old tab never overwrites newer data) */
+  addEventListener('pagehide', () => { if (saveT) flush(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && saveT) flush(); });
+  /* open in two tabs: pick up changes made in the other one */
+  addEventListener('storage', e => { if (e.key !== LS || !e.newValue || saveT) return; try { D = merge(JSON.parse(e.newValue)); } catch (x) { return; } applyAll(); if ($('modal').hidden) refreshView(); });
+  /* undo for anything that wipes a lot at once: const before = snap(); …change…; undoable(before, 'Stickers removed') */
+  const snap = () => JSON.stringify(D);
+  function undoable(before, msg, first) {
+    toast(msg, () => { if (first) first(); const inSet = !$('modal').hidden && $('modalTitle').textContent === 'Settings'; D = merge(JSON.parse(before)); save(); if (inSet) closeModal(); applyAll(); refreshView(); if (inSet) openSettings(); toast('Undone'); });
+  }
   const S = () => D.settings, P = () => D.progress;
 
   /* ================= words and signs ================= */
@@ -54,13 +64,15 @@
   let mergedKey = null, merged = null;
   const usWords = () => S().words === 'us' || (S().words === 'auto' && BASE() === 'asl');
   const label = w => w ? (usWords() ? w.us : w.gb) : '';
-  /* has this sign been checked for the personal set? 'changed' | 'same' | '' (personal set only) */
+  const nice = w => w && w.own ? label(w).replace(/\s*\([A-Za-z]\)\s*$/, '') : label(w); // "Sam (S)" shows as "Sam" on the stage and in games
+  /* has this sign been checked for the personal set? 'changed' | 'same' | 'todo' (changed, but never compared with the source) | '' */
+  let pcKey = null, pcMap = null;
   function pCheck(id) {
-    if (LANG() !== 'personal') return '';
-    const p = PERS(); if (!p) return '';
-    if (p.signs[id] || Object.keys(p.signs).some(k => k.startsWith(id + '@'))) return 'changed';
-    return (p.checked || []).includes(id) ? 'same' : '';
+    const p = LANG() === 'personal' && PERS(); if (!p) return '';
+    if (pcKey !== p) { pcKey = p; pcMap = new Map((p.checked || []).map(x => [x, 'same'])); for (const k in p.signs) { const b = k.split('@')[0], v = p.signs[k].unchecked ? 'todo' : 'changed'; if (pcMap.get(b) !== 'changed') pcMap.set(b, v); } }
+    return pcMap.get(id) || '';
   }
+  const pDone = id => { const c = pCheck(id); return c === 'changed' || c === 'same'; };
   function SET() {
     const C = window.SIGNS_COMPILED || {};
     if (LANG() !== 'personal') return C[LANG()] || {};
@@ -69,7 +81,7 @@
   }
   /* other versions of a sign are stored as "id@2" etc. */
   function versionsOf(id) { const set = SET(), out = []; for (const k in set) if (k.startsWith(id + '@')) out.push({ v: k.slice(id.length), label: set[k].vlabel || 'Version ' + k.slice(id.length + 1) }); return out.length ? [{ v: '', label: 'Version 1' }].concat(out) : []; }
-  /* a name word such as "Isaac (I)" uses the fingerspelt letter */
+  /* a name word such as "Sam (S)" uses the fingerspelt letter */
   function letterFor(id) { const w = byId(id); if (!w || !w.own) return null; const m = w.gb.match(/\(([A-Za-z])\)\s*$/) || w.gb.match(/^\s*([A-Za-z])\s*$/); return m ? 'abc-' + m[1].toLowerCase() : null; }
   function signFor(id) {
     const lang = LANG(), ed = (D.edits[lang] || {})[id], set = SET(), v = P().ver[id];
@@ -84,7 +96,11 @@
 
   /* ================= helpers: toast, speech, sound, confetti ================= */
   let toastT = 0;
-  function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 2400); }
+  function toast(t, undo) {
+    const el = $('toast'); el.textContent = t; el.classList.toggle('act', !!undo);
+    if (undo) { const b = document.createElement('button'); b.textContent = 'Undo'; b.onclick = () => { el.classList.remove('show'); undo(); }; el.appendChild(b); }
+    el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), undo ? 9000 : 2400);
+  }
   function speak(text) {
     if (!S().speak || !('speechSynthesis' in window) || !text) return;
     try { speechSynthesis.cancel(); text = String(text).replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s*\/\s*/g, ' or ').trim(); const u = new SpeechSynthesisUtterance(text); u.lang = usWords() ? 'en-US' : 'en-GB'; u.rate = .9; const v = speechSynthesis.getVoices().find(v => v.name === S().voice) || speechSynthesis.getVoices().find(v => v.lang === u.lang); if (v) u.voice = v; speechSynthesis.speak(u); } catch (e) { }
@@ -106,9 +122,11 @@
     x = x == null ? W / 2 : x; y = y == null ? H / 3 : y;
     for (let i = 0; i < (n || 120); i++) conf.parts.push({ x, y, vx: (Math.random() - .5) * 14, vy: -Math.random() * 13 - 3, r: 4 + Math.random() * 6, c: cols[i % cols.length], a: Math.random() * 6, s: Math.random() < .3 ? '★' : '' });
     if (conf.raf) return;
-    const step = () => {
+    let last = 0;
+    const step = now => {
+      const f = last ? Math.min(3, (now - last) / 16.7) : 1; last = now; // same speed on 60 and 120 Hz screens
       ctx.clearRect(0, 0, W, H);
-      conf.parts.forEach(p => { p.vy += .35; p.x += p.vx; p.y += p.vy; p.a += .1; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.a); ctx.fillStyle = p.c; if (p.s) { ctx.font = (p.r * 3) + 'px sans-serif'; ctx.fillText('★', -p.r, p.r); } else ctx.fillRect(-p.r, -p.r / 2, p.r * 2, p.r); ctx.restore(); });
+      conf.parts.forEach(p => { p.vy += .35 * f; p.x += p.vx * f; p.y += p.vy * f; p.a += .1 * f; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.a); ctx.fillStyle = p.c; if (p.s) { ctx.font = (p.r * 3) + 'px sans-serif'; ctx.fillText('★', -p.r, p.r); } else ctx.fillRect(-p.r, -p.r / 2, p.r * 2, p.r); ctx.restore(); });
       conf.parts = conf.parts.filter(p => p.y < H + 40);
       if (conf.parts.length) conf.raf = requestAnimationFrame(step); else { conf.raf = 0; ctx.clearRect(0, 0, W, H); }
     };
@@ -139,13 +157,24 @@
   function playSign(id, opts) {
     opts = opts || {}; const s = signFor(id), w = byId(id);
     if (s && !opts.noFav) noteUse(id);
-    $('stageCap').textContent = opts.noCaption ? '' : label(w);
-    if (!opts.silent) speak(label(w));
+    $('stageCap').textContent = opts.noCaption ? '' : nice(w);
+    if (!opts.silent) speak(nice(w));
     if (!stage) { if (opts.onEnd) setTimeout(opts.onEnd, 600); return; }
     if (!s) { stage.stop(); stage.pose({}); if (opts.onEnd) setTimeout(opts.onEnd, 300); return; }
-    stage.set({ speed: opts.speed || S().speed });
+    stage.set({ speed: opts.speed || (sv.slow && current === 'signs' ? Math.min(.5, S().speed * .6) : S().speed) });
     stage.play(s, { loop: opts.loop != null ? opts.loop : S().loop, onEnd: opts.onEnd });
   }
+
+  /* Do two words use the same sign (such as Eat and Food)? Games never offer both as answers. */
+  const sigs = new WeakMap(); let sigSk = null;
+  function sigOf(id) {
+    const s = signFor(id); if (!s) return null; let g = s.edited ? null : sigs.get(s.keys); if (g) return g;
+    sigSk = sigSk || SK.buildSkeleton(); const T = SK.total(s), pts = [], seq = { R: [], L: [] };
+    for (let i = 0; i < 10; i++) { SK.applyPose(sigSk.J, SK.sample(s, T * (i + .5) / 10)); sigSk.root.updateMatrixWorld(true); for (const h of ['R', 'L']) for (const pt of ['center', 'tips']) pts.push(SK.handPoint(sigSk.J, h, pt, new THREE.Vector3())); }
+    s.keys.forEach(k => { for (const h of ['R', 'L']) { const x = (k.p && k.p[h] && k.p[h].hand) || ''; if (seq[h][seq[h].length - 1] !== x) seq[h].push(x); } });
+    g = { pts, hs: seq.R.join() + '|' + seq.L.join() }; if (!s.edited) sigs.set(s.keys, g); return g;
+  }
+  function sameSign(a, b) { if (a === b) return true; const x = sigOf(a), y = sigOf(b); if (!x || !y || x.hs !== y.hs) return false; let d = 0; for (let i = 0; i < x.pts.length; i++) d += x.pts[i].distanceTo(y.pts[i]); return d / x.pts.length < .02; }
 
   /* ================= theme ================= */
   function applyTheme() {
@@ -154,6 +183,7 @@
     if (S().big) r.setAttribute('data-big', ''); else r.removeAttribute('data-big');
     if (S().reduce) r.setAttribute('data-reduce', ''); else r.removeAttribute('data-reduce');
     r.lang = usWords() ? 'en-US' : 'en-GB';
+    const tc = document.querySelector('meta[name=theme-color]'); if (tc) tc.content = getComputedStyle(document.querySelector('.bar')).backgroundColor;
   }
 
   /* ================= router ================= */
@@ -171,18 +201,23 @@
     window.scrollTo(0, 0);
   }
   addEventListener('hashchange', route);
+  /* redraw the page in place (after settings, locking, undo…). A game in progress is left alone. */
+  function refreshView() {
+    if (current.startsWith('game-') || !views[current]) return;
+    const y = scrollY; if (HOST.closest('main')) PARK.appendChild(HOST); views[current](); scrollTo(0, y);
+  }
 
   /* ================= SIGNS view ================= */
   const sv = { q: '', cat: 'all', filter: 'all', sel: null, edit: false, ki: 0, tab: 'R' };
   views.signs = function () {
     const m = $('main');
-    m.innerHTML = `<div class="split"><div class="stagecol"><div id="slot"></div>
-      <div class="ctl"><button class="b go" id="playBtn">${ICON.play}Play</button><button class="b" id="slowBtn" aria-pressed="${S().speed < 1}">Slow</button><button class="b" id="loopBtn" aria-pressed="${S().loop}">Repeat</button><button class="b" id="sayBtn" aria-label="Say the word">${ICON.speak}</button>
+    m.innerHTML = `<h1 class="vh">Signs</h1><div class="split"><div class="stagecol"><div id="slot"></div>
+      <div class="ctl"><button class="b go" id="playBtn">${ICON.play}Play</button><button class="b" id="slowBtn" aria-pressed="${!!sv.slow}">Slow</button><button class="b" id="loopBtn" aria-pressed="${S().loop}">Repeat</button><button class="b" id="sayBtn" aria-label="Say the word">${ICON.speak}</button>
       <div class="seg" id="viewSeg" role="group" aria-label="View">${[['front', 'Front'], ['angle', 'Angle'], ['side', 'Side'], ['whole', 'Whole']].map(([v, t]) => `<button data-v="${v}" aria-pressed="${S().view === v}">${t}</button>`).join('')}</div></div>
       <div id="detail"></div></div>
       <div><div class="findrow"><input type="search" id="q" placeholder="Find a sign" aria-label="Find a sign" value="${esc(sv.q)}">
       ${filterSelect('filt', 'All signs')}<div class="seg ico" id="lsSeg" role="group" aria-label="Word list style">${LSTYLES.map(([v, t, svg]) => `<button data-v="${v}" aria-pressed="${(S().listStyle || 'cards') === v}" aria-label="${t}" title="${t}">${svg}</button>`).join('')}</div></div>
-      <div class="chips" id="cats"></div><div class="grid" id="grid"></div>
+      <div class="chipwrap" id="catsW"><button class="arr l" data-dir="-1" tabindex="-1" aria-hidden="true">‹</button><div class="chips" id="cats" role="group" aria-label="Topics"></div><button class="arr r" data-dir="1" tabindex="-1" aria-hidden="true">›</button></div><div class="grid" id="grid"></div>
       <div class="legend"><span><i style="background:var(--her)"></i>Can sign it</span><span><i style="background:var(--us)"></i>We can read the sign</span><span><i style="background:var(--pin);border-radius:2px"></i>Learn next</span></div></div></div>`;
     mountStage($('slot'));
     $('filt').value = sv.filter; if ($('filt').value !== sv.filter) { sv.filter = 'all'; $('filt').value = 'all'; }
@@ -190,9 +225,9 @@
     $('filt').onchange = e => { sv.filter = e.target.value; renderGrid(); };
     $('lsSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S().listStyle = b.dataset.v; save(); $('lsSeg').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); renderGrid(); };
     $('playBtn').onclick = () => { if (sv.sel) { sv.edit = false; renderDetail(); playSign(sv.sel); } };
-    $('slowBtn').onclick = () => { S().speed = S().speed < 1 ? 1 : .5; save(); applyStage(); $('slowBtn').setAttribute('aria-pressed', S().speed < 1); if (sv.sel) playSign(sv.sel, { silent: true }); };
+    $('slowBtn').onclick = () => { sv.slow = !sv.slow; $('slowBtn').setAttribute('aria-pressed', sv.slow); if (sv.sel) playSign(sv.sel, { silent: true }); };
     $('loopBtn').onclick = () => { S().loop = !S().loop; save(); applyStage(); $('loopBtn').setAttribute('aria-pressed', S().loop); if (sv.sel) playSign(sv.sel, { silent: true }); };
-    $('sayBtn').onclick = () => { const o = S().speak; S().speak = true; speak(label(byId(sv.sel))); S().speak = o; };
+    $('sayBtn').onclick = () => { const o = S().speak; S().speak = true; speak(nice(byId(sv.sel))); S().speak = o; };
     $('viewSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S().view = b.dataset.v; save(); if (stage) stage.set({ view: S().view }); $('viewSeg').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === S().view)); };
     if (stage) stage.set({ view: S().view });
     renderCats(); renderGrid();
@@ -206,15 +241,20 @@
     ['words', 'Words only', svgI('<path d="M4 6h16M4 12h16M4 18h16"/>')]];
   function renderCats() {
     $('cats').innerHTML = [['all', 'All']].concat(WORDS.CATS.map(c => [c.id, c.name])).map(([id, n]) => `<button class="chip" data-c="${id}" aria-pressed="${sv.cat === id}">${esc(n)}</button>`).join('');
-    $('cats').onclick = e => { const b = e.target.closest('.chip'); if (!b) return; sv.cat = b.dataset.c; renderCats(); renderGrid(); };
+    const el = $('cats'), wrap = $('catsW'), edge = () => { wrap.classList.toggle('more', el.scrollLeft + el.clientWidth < el.scrollWidth - 4); wrap.classList.toggle('less', el.scrollLeft > 4); };
+    wrap.querySelectorAll('.arr').forEach(a => a.onclick = () => el.scrollBy({ left: a.dataset.dir * el.clientWidth * .7, behavior: 'smooth' }));
+    const show = b => { if (b) el.scrollTo({ left: b.offsetLeft - el.offsetLeft - (el.clientWidth - b.offsetWidth) / 2, behavior: 'smooth' }); };
+    el.onclick = e => { const b = e.target.closest('.chip'); if (!b) return; sv.cat = b.dataset.c; el.querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', x === b)); show(b); renderGrid(); };
+    el.onscroll = edge;
+    edge(); if (sv.cat !== 'all') show(el.querySelector('[aria-pressed=true]'));
   }
   /* the "Show" filter, shared by the Signs page and Our words */
   function filterSelect(id, allLabel) {
-    return `<select id="${id}" aria-label="Show"><option value="all">${allLabel}</option><option value="her">Signs known</option><option value="not">Not learnt yet</option><option value="pin">Starred to learn</option><option value="gap">Signed, but we can’t read it</option><option value="note">With a note</option>${canEdit() ? '<option value="low">Signs the app is unsure about</option>' : ''}<option value="next">Learn next (top 20)</option>${LORDER.filter(l => l !== 'O').map(l => `<option value="lv${l}">${LEVEL[l]}</option>`).join('')}</select>`;
+    return `<select id="${id}" aria-label="Show"><option value="all">${allLabel}</option><option value="her">Signs known</option><option value="not">Not learnt yet</option><option value="pin">Starred to learn</option><option value="gap">Signed, but we can’t read it</option><option value="note">With a note</option>${canEdit() ? '<option value="low">Signs the app is unsure about</option>' : ''}${canEdit() && LANG() === 'personal' ? '<option value="chk">Checked for our set</option><option value="nochk">Not checked yet</option>' : ''}<option value="next">Learn next (top 20)</option>${LORDER.filter(l => l !== 'O').map(l => `<option value="lv${l}">${LEVEL[l]}</option>`).join('')}</select>`;
   }
   function filterMatch(f, w) {
     const p = P(), s = f === 'low' ? signFor(w.id) : null;
-    return f === 'all' || (f === 'her' && p.k[w.id]) || (f === 'not' && !p.k[w.id]) || (f === 'pin' && p.p[w.id]) || (f === 'gap' && p.k[w.id] && !p.u[w.id]) || (f === 'note' && p.n[w.id]) || (f === 'low' && s && s.conf && s.conf <= 2) || (f === 'next' && nextSet().has(w.id)) || (f.startsWith('lv') && w.lv === f.slice(2));
+    return f === 'all' || (f === 'her' && p.k[w.id]) || (f === 'not' && !p.k[w.id]) || (f === 'pin' && p.p[w.id]) || (f === 'gap' && p.k[w.id] && !p.u[w.id]) || (f === 'note' && p.n[w.id]) || (f === 'low' && s && s.conf && s.conf <= 2) || (f === 'chk' && pDone(w.id)) || (f === 'nochk' && !pDone(w.id)) || (f === 'next' && nextSet().has(w.id)) || (f.startsWith('lv') && w.lv === f.slice(2));
   }
   function matchWord(w) {
     const q = sv.q.trim().toLowerCase();
@@ -226,18 +266,23 @@
   function renderGrid() {
     const list = allWords().filter(matchWord), p = P();
     $('grid').className = 'grid ' + (S().listStyle || 'cards');
-    $('grid').innerHTML = list.length ? list.map(w => `<button class="card${hasSign(w.id) ? '' : ' nosign'}" data-id="${esc(w.id)}" aria-pressed="${w.id === sv.sel}">${S().pics && w.pic && S().listStyle !== 'words' ? `<span class="pic" aria-hidden="true">${w.pic}</span>` : ''}<span>${esc(label(w))}</span><span class="dots">${canEdit() && pCheck(w.id) ? '<b class="pchk" title="Checked">✓</b>' : ''}${p.k[w.id] ? '<i class="h"></i>' : ''}${p.u[w.id] ? '<i class="u"></i>' : ''}${p.p[w.id] ? '<i class="p"></i>' : ''}</span></button>`).join('') : '<p class="empty" style="grid-column:1/-1">No signs match.</p>';
-    $('grid').onclick = e => { const b = e.target.closest('.card'); if (!b) return; sv.sel = b.dataset.id; sv.edit = false; sv.ki = 0; $('grid').querySelectorAll('.card').forEach(c => c.setAttribute('aria-pressed', c.dataset.id === sv.sel)); renderDetail(); playSign(sv.sel); if (innerWidth < 900) $('slot').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+    $('grid').innerHTML = list.length ? list.map(w => `<button class="card${hasSign(w.id) ? '' : ' nosign'}" data-id="${esc(w.id)}" aria-pressed="${w.id === sv.sel}">${S().pics && w.pic && S().listStyle !== 'words' ? `<span class="pic" aria-hidden="true">${w.pic}</span>` : ''}<span>${esc(label(w))}</span><span class="dots">${canEdit() && pDone(w.id) ? '<b class="pchk" title="Checked">✓</b>' : ''}${p.k[w.id] ? '<i class="h"></i>' : ''}${p.u[w.id] ? '<i class="u"></i>' : ''}${p.p[w.id] ? '<i class="p"></i>' : ''}</span></button>`).join('') : '<p class="empty" style="grid-column:1/-1">No signs match. <button class="b soft" id="clearFind">Show all signs</button></p>';
+    $('grid').onclick = e => {
+      if (e.target.id === 'clearFind') { sv.q = ''; sv.cat = 'all'; sv.filter = 'all'; $('q').value = ''; $('filt').value = 'all'; renderCats(); renderGrid(); return; }
+      const b = e.target.closest('.card'); if (!b) return; sv.sel = b.dataset.id; sv.edit = false; sv.ki = 0; $('grid').querySelectorAll('.card').forEach(c => c.setAttribute('aria-pressed', c.dataset.id === sv.sel)); renderDetail();
+      playSign(sv.sel); if (canEdit() && innerWidth <= 900 && getComputedStyle($('slot')).position === 'sticky') $('detail').scrollIntoView({ behavior: 'smooth', block: 'start' }); // on phones the stage stays in view; grown-ups also need the ticks
+    };
   }
   /* links to check a sign elsewhere (grown-up mode) */
   function extLinks(w) {
+    if (letterFor(w.id)) return '';
     const word = (w.own ? w.gb.replace(/\s*\([^)]*\)\s*$/, '') : label(w)).split('/')[0].replace(/\s*\([^)]*\)/g, '').trim(), q = encodeURIComponent(word), sl = encodeURIComponent(word.toLowerCase().replace(/\s+/g, '-'));
     const L = BASE() === 'asl'
       ? [['SignASL video dictionary', 'https://www.signasl.org/sign/' + sl], ['Lifeprint (search)', 'https://www.google.com/search?q=' + encodeURIComponent('site:lifeprint.com ' + word)], ['Video search', 'https://www.youtube.com/results?search_query=' + encodeURIComponent('ASL sign ' + word)]]
       : [['SignBSL video dictionary', 'https://www.signbsl.com/sign/' + sl], ['BSL SignBank (UCL)', 'https://bslsignbank.ucl.ac.uk/dictionary/search/?query=' + q], ['Video search', 'https://www.youtube.com/results?search_query=' + encodeURIComponent('makaton sign ' + word)]];
     return `<div class="links"><span class="small" style="font-weight:800">Check it elsewhere:</span>${L.map(([t, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join('')}</div>`;
   }
-  function confMeter(c) { return `<span class="meter c${c}" aria-label="${c} out of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= c ? 'on' : ''}"></i>`).join('')}</span>`; }
+  function confMeter(c) { return `<span class="meter c${c}" role="img" aria-label="${c} out of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= c ? 'on' : ''}"></i>`).join('')}</span>`; }
   function renderDetail() {
     const el = $('detail'); if (!el) return; const id = sv.sel, w = byId(id);
     if (!w) { el.innerHTML = ''; return; }
@@ -245,15 +290,18 @@
     if (sv.edit && !canEdit()) sv.edit = false;
     if (sv.edit) { renderEditor(el); return; }
     const vers = versionsOf(id), cur = p.ver[id] || '', ed = canEdit();
-    const badge = (on, cls, t) => on ? `<span class="chk ${cls}" aria-pressed="true">${ICON.tick}${t}</span>` : '';
+    const badge = (on, cls, t) => on ? `<span class="chk ${cls} on">${ICON.tick}${t}</span>` : '';
+    const pc = pCheck(id), baseN = PERS() && PERS().base === 'asl' ? 'US' : 'UK';
+    const bits = s ? [S().showConf && s.conf ? confMeter(s.conf) + `<span>${esc(CONFTXT[s.conf])}</span>` : '', s.edited ? '<span>Edited by you</span>' : '',
+      LANG() !== 'personal' ? '' : pc === 'changed' ? '<span class="pck">✓ Checked (changed)</span>' : pc === 'same' ? `<span class="pck">✓ Checked (same as ${baseN})</span>` : pc === 'todo' ? '<span>Changed, not checked yet</span>' : '<span>Not checked yet</span>'].filter(Boolean) : [];
     el.innerHTML = `<div class="detail"><h2>${S().pics && w.pic ? `<span class="pic" aria-hidden="true">${w.pic}</span>` : ''}${esc(label(w))}</h2>
-      ${vers.length && ed ? `<div class="seg" role="group" aria-label="Which version" style="margin-top:8px">${vers.map(x => `<button data-ver="${esc(x.v)}" aria-pressed="${x.v === cur}"${ed ? '' : ' disabled'}>${esc(x.label)}</button>`).join('')}</div>${ed ? '<p class="small mut" style="margin:4px 0 0">Pick the version used at home; games and the word list will use it.</p>' : ''}` : ''}
-      ${!ed ? (s ? '' : '<p class="how mut">No sign for this word yet.</p>') : s ? `<p class="how">${esc(s.desc || 'Your own sign.')}</p>${S().showConf && s.conf ? `<div class="conf">${confMeter(s.conf)}<span>${esc(CONFTXT[s.conf])}</span>${s.edited ? '<span>· edited by you</span>' : ''}</div>` : (s.edited ? '<div class="conf">Edited by you</div>' : '')}${LANG() === 'personal' && PERS() ? (pCheck(id) ? `<div class="conf pck">✓ Checked${pCheck(id) === 'changed' ? ' (changed)' : ` (same as ${PERS().base === 'asl' ? 'US' : 'UK'})`}</div>` : '<div class="conf">Not checked yet</div>') : ''}${s.note ? `<p class="note">${esc(s.note)}</p>` : ''}`
-        : `<p class="how mut">There’s no sign for this word in ${LANG() === 'asl' ? 'the US set' : LANG() === 'personal' ? 'your personal set' : 'this app'} yet.${ed ? ' You can make one with “Make a sign”.' : ''}</p>`}${ed ? extLinks(w) : ''}
+      ${vers.length && ed ? `<div class="seg" role="group" aria-label="Which version" style="margin-top:8px">${vers.map(x => `<button data-ver="${esc(x.v)}" aria-pressed="${x.v === cur}">${esc(x.label)}</button>`).join('')}</div><p class="small mut" style="margin:4px 0 0">Pick the version used at home; games and the word list will use it.</p>` : ''}
+      ${!ed ? (s ? '' : '<p class="how mut">No sign for this word yet.</p>') : s ? `<p class="how">${esc(s.desc || 'Your own sign.')}</p>${bits.length ? `<div class="conf">${bits.join('')}</div>` : ''}${s.note ? `<p class="note">${esc(s.note)}</p>` : ''}`
+        : `<p class="how mut">There’s no sign for this word in ${LANG() === 'asl' ? 'the US set' : LANG() === 'personal' ? 'your personal set' : 'this app'} yet. You can make one with “Make a sign”.</p>`}
       ${ed ? `<div class="marks"><button class="chk her" data-a="k" aria-pressed="${!!p.k[id]}">${ICON.tick}Can sign it</button><button class="chk us" data-a="u" aria-pressed="${!!p.u[id]}">${ICON.tick}We can read it</button><button class="chk pin" data-a="p" aria-pressed="${!!p.p[id]}">${ICON.star}Learn next</button>
       <button class="b soft" data-a="edit">${ICON.pen}${s ? 'Adjust sign' : 'Make a sign'}</button></div>
-      <label class="ownnote">How it’s signed at home (so everyone can read it)<textarea id="ownNote" rows="2" maxlength="400" placeholder="e.g. taps the chin with a flat hand">${esc(p.n[id] || '')}</textarea></label>`
-        : `<div class="marks">${badge(p.k[id], 'her', 'Can sign it')}${badge(p.u[id], 'us', 'We can read it')}${p.p[id] ? `<span class="chk pin" aria-pressed="true">${ICON.star}Learn next</span>` : ''}</div>`}${ed ? '' : ''}</div>`;
+      <label class="ownnote">How it’s signed at home (so everyone can read it)<textarea id="ownNote" rows="2" maxlength="400" placeholder="e.g. taps the chin with a flat hand">${esc(p.n[id] || '')}</textarea></label>${extLinks(w)}`
+        : p.k[id] || p.u[id] || p.p[id] ? `<div class="marks">${badge(p.k[id], 'her', 'Can sign it')}${badge(p.u[id], 'us', 'We can read it')}${p.p[id] ? `<span class="chk pin on">${ICON.star}Learn next</span>` : ''}</div>` : ''}</div>`;
     el.onclick = e => {
       const vb = e.target.closest('[data-ver]'); if (vb && canEdit()) { if (vb.dataset.ver) p.ver[id] = vb.dataset.ver; else delete p.ver[id]; save(); renderDetail(); playSign(id, { silent: true }); return; }
       const b = e.target.closest('[data-a]'); if (!b || !canEdit()) return; const a = b.dataset.a;
@@ -335,8 +383,9 @@
     const meters = WORDS.CATS.map(c => { const ws = W.filter(w => w.cat === c.id); if (!ws.length) return ''; const n = ws.filter(w => p.k[w.id]).length; return `<div class="m"><div><span>${esc(c.name)}</span><span>${n}/${ws.length}</span></div><i><b style="width:${Math.round(n / ws.length * 100)}%"></b></i></div>`; }).join('');
     const lmeters = LORDER.map(l => { const ws = W.filter(w => w.lv === l); if (!ws.length) return ''; const n = ws.filter(w => p.k[w.id]).length; return `<div class="m"><div><span>${esc(LEVEL[l])}</span><span>${n}/${ws.length}</span></div><i><b style="width:${Math.round(n / ws.length * 100)}%"></b></i></div>`; }).join('');
     $('main').innerHTML = `<section class="band"><h1>Our words</h1>
-      <div class="big3"><div><span>Signs known</span><b>${k}</b></div><div><span>Of those we can all read</span><b>${uk}</b></div><div><span>Starred to learn next</span><b>${st}</b></div><div><span>Still to learn</span><b>${left}</b></div></div><h3 class="mh">By topic</h3><div class="meters">${meters}</div><h3 class="mh">By level</h3><div class="meters">${lmeters}</div></section>
+      <div class="big3"><div><span>Signs known</span><b>${k}</b></div><div><span>Of those we can all read</span><b>${uk}</b></div><div><span>Starred to learn next</span><b>${st}</b></div><div><span>Still to learn</span><b>${left}</b></div></div><details class="mets"${innerWidth > 700 || wv.mets ? ' open' : ''}><summary>Progress by topic and level</summary><h2 class="mh">By topic</h2><div class="meters">${meters}</div><h2 class="mh">By level</h2><div class="meters">${lmeters}</div></details></section>
       <div class="subtabs"><button class="chip" data-t="list" aria-pressed="${wv.tab === 'list'}">Word list</button><button class="chip" data-t="next" aria-pressed="${wv.tab === 'next'}">Learn next</button>${wv.tab === 'list' ? '<span class="sp"></span><button class="b soft" data-x="expand">Expand all</button><button class="b soft" data-x="collapse">Collapse all</button>' : ''}</div><div id="wbody"></div>`;
+    document.querySelector('.mets').ontoggle = e => { wv.mets = e.target.open; };
     document.querySelector('.subtabs').onclick = e => {
       const x = e.target.closest('[data-x]'); if (x) { WORDS.CATS.forEach(c => wv.open[c.id] = x.dataset.x === 'expand'); refreshTracker(); return; }
       const b = e.target.closest('[data-t]'); if (!b) return; wv.tab = b.dataset.t; views.words(); };
@@ -344,14 +393,15 @@
   };
   function wrow(w) {
     const p = P(), k = !!p.k[w.id], u = !!p.u[w.id], pn = !!p.p[w.id], open = !!wv.notes[w.id];
-    if (!canEdit()) return `<div class="w${k ? ' on' : ''}"><div class="wl">${S().pics && w.pic ? `<span class="pic" aria-hidden="true">${w.pic}</span>` : ''}<span class="lab">${esc(label(w))}</span>${hasSign(w.id) ? '' : '<span class="lv">no sign yet</span>'}</div><div class="wb">${k ? `<span class="chk her" aria-pressed="true">${ICON.tick}Can sign</span>` : ''}${u ? `<span class="chk us" aria-pressed="true">${ICON.tick}We know</span>` : ''}${pn ? `<span class="ic pin" aria-pressed="true" aria-label="Learn next">${ICON.star}</span>` : ''}<button class="ic" data-a="show" data-id="${esc(w.id)}" aria-label="Show the sign">${ICON.play}</button></div>${p.n[w.id] ? `<p class="small mut" style="flex-basis:100%;margin:0">How it’s signed at home: ${esc(p.n[w.id])}</p>` : ''}</div>`;
+    if (!canEdit()) return `<div class="w ro${k ? ' on' : ''}"><div class="wl">${S().pics && w.pic ? `<span class="pic" aria-hidden="true">${w.pic}</span>` : ''}<span class="lab">${esc(label(w))}</span>${hasSign(w.id) ? '' : '<span class="lv">no sign yet</span>'}</div><div class="wb">${k ? `<span class="chk her on">${ICON.tick}Can sign</span>` : ''}${u ? `<span class="chk us on">${ICON.tick}We know</span>` : ''}${pn ? `<span class="ic pin on" role="img" aria-label="Learn next">${ICON.star}</span>` : ''}<button class="ic" data-a="show" data-id="${esc(w.id)}" aria-label="Show the sign">${ICON.play}</button></div>${p.n[w.id] ? `<p class="small mut" style="flex-basis:100%;margin:0">How it’s signed at home: ${esc(p.n[w.id])}</p>` : ''}</div>`;
     const lab = w.own ? `<input type="text" class="own" data-own="${esc(w.id)}" value="${esc(w.gb)}" aria-label="Word or name" style="max-width:240px">` : `<span class="lab">${esc(label(w))}</span>`;
-    return `<div class="w${k ? ' on' : ''}"><div class="wl">${S().pics && w.pic ? `<span class="pic" aria-hidden="true">${w.pic}</span>` : ''}${lab}${hasSign(w.id) ? '' : '<span class="lv">no sign yet</span>'}${p.n[w.id] && !open ? '<span class="small" style="color:var(--us);font-weight:700">has a note</span>' : ''}</div>
+    const picBox = w.own ? `<input type="text" class="ownpic" data-ownpic="${esc(w.id)}" value="${esc(w.pic)}" aria-label="Picture for ${esc(w.gb)} (an emoji)" title="Picture – type or paste an emoji">` : S().pics && w.pic ? `<span class="pic" aria-hidden="true">${w.pic}</span>` : '';
+    return `<div class="w${k ? ' on' : ''}"><div class="wl">${picBox}${lab}${hasSign(w.id) ? '' : '<span class="lv">no sign yet</span>'}${p.n[w.id] && !open ? '<span class="small" style="color:var(--us);font-weight:700">has a note</span>' : ''}</div>
       <div class="wb"><button class="chk her" data-a="k" data-id="${esc(w.id)}" aria-pressed="${k}">${ICON.tick}Can sign</button><button class="chk us" data-a="u" data-id="${esc(w.id)}" aria-pressed="${u}">${ICON.tick}We know</button><button class="ic pin" data-a="p" data-id="${esc(w.id)}" aria-pressed="${pn}" aria-label="Learn next">${ICON.star}</button><button class="ic" data-a="note" data-id="${esc(w.id)}" aria-expanded="${open}" aria-label="Note on how it’s signed at home">${ICON.pen}</button><button class="ic" data-a="show" data-id="${esc(w.id)}" aria-label="Show the sign">${ICON.play}</button>${w.own ? `<button class="ic" data-a="del" data-id="${esc(w.id)}" aria-label="Remove this word">${ICON.x}</button>` : ''}</div>
       ${open ? `<label class="ownnote" style="flex-basis:100%">How it’s signed at home<textarea data-note="${esc(w.id)}" rows="2" maxlength="400">${esc(p.n[w.id] || '')}</textarea></label>` : ''}</div>`;
   }
   function trackMatch(w) { const q = wv.q.trim().toLowerCase(); if (q && !(w.gb.toLowerCase().includes(q) || w.us.toLowerCase().includes(q))) return false; return filterMatch(wv.filter, w); }
-  function renderTracker() {
+  function trackerList() {
     const W = allWords(), filtering = wv.q || wv.filter !== 'all', p = P();
     const cats = WORDS.CATS.map(c => {
       const ws = W.filter(w => w.cat === c.id), vis = ws.filter(trackMatch); if (filtering && !vis.length) return '';
@@ -359,26 +409,38 @@
       return `<section class="cat"><div class="cath"><button class="catt" data-a="open" data-id="${c.id}" aria-expanded="${!!open}"><span class="catn">${esc(c.name)}</span><span class="catc">${n} / ${ws.length}</span><span class="catbar"><i style="width:${Math.round(n / ws.length * 100)}%"></i></span></button>${open && canEdit() && vis.length ? `<div style="display:flex;gap:6px"><button class="b soft" data-a="allk" data-id="${c.id}" aria-pressed="${vis.every(w => p.k[w.id])}">Can sign all</button><button class="b soft" data-a="allu" data-id="${c.id}" aria-pressed="${vis.every(w => p.u[w.id])}">We know all</button></div>` : ''}</div>
         ${open ? vis.map(wrow).join('') + (filtering || !canEdit() ? '' : `<form class="add" data-add="${c.id}"><input type="text" name="w" maxlength="40" placeholder="Add a word or a name sign" aria-label="Add a word to ${esc(c.name)}"><button class="b soft">Add</button></form>`) : ''}</section>`;
     }).join('');
+    return cats || '<p class="empty">No words match. <button class="b soft" data-a="clear">Show all words</button></p>';
+  }
+  function renderTracker() {
     $('wbody').innerHTML = `<div class="findrow"><input type="search" id="wq" placeholder="Find a word" value="${esc(wv.q)}" aria-label="Find a word">${filterSelect('wf', 'All words')}</div>
-      ${canEdit() ? '' : '<p class="small mut">Grown-ups: tap the lock at the top to change ticks and notes.</p>'}<div id="catlist">${cats || '<p class="empty">No words match.</p>'}</div>`;
+      ${canEdit() ? '' : '<p class="small mut">Grown-ups: tap the lock at the top to change ticks and notes.</p>'}<div id="catlist"></div>`;
     $('wf').value = wv.filter; if ($('wf').value !== wv.filter) { wv.filter = 'all'; $('wf').value = 'all'; }
-    $('wq').oninput = e => { wv.q = e.target.value; const a = document.activeElement; renderTracker(); const n = $('wq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); void a; };
-    $('wf').onchange = e => { wv.filter = e.target.value; renderTracker(); };
+    const list = () => { $('catlist').innerHTML = trackerList(); }; list();
+    $('wq').oninput = e => { wv.q = e.target.value; list(); };
+    $('wf').onchange = e => { wv.filter = e.target.value; list(); };
     const body = $('wbody');
     body.onclick = e => {
       const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a, id = b.dataset.id, p = P();
-      if (!canEdit() && !['show', 'open', 'expand', 'collapse'].includes(a)) return;
+      if (a === 'clear') { wv.q = ''; wv.filter = 'all'; refreshTracker(); return; }
+      if (!canEdit() && !['show', 'open'].includes(a)) return;
       if (a === 'k' || a === 'u' || a === 'p') { const m = p[a]; if (m[id]) delete m[id]; else { m[id] = 1; if (a === 'k') sfx('ok'); } save(); refreshTracker(); return; }
       if (a === 'note') { wv.notes[id] = !wv.notes[id]; refreshTracker(); return; }
       if (a === 'show') { sv.sel = id; sv.edit = false; location.hash = 'signs'; return; }
-      if (a === 'del') { p.custom = p.custom.filter(c => c.id !== id); ['k', 'u', 'p', 'n'].forEach(x => delete p[x][id]); delete D.edits.uk[id]; delete D.edits.asl[id]; save(); refreshTracker(); return; }
+      if (a === 'del') { const before = snap(), w = byId(id); p.custom = p.custom.filter(c => c.id !== id); ['k', 'u', 'p', 'n', 'ver'].forEach(x => delete p[x][id]); for (const l in D.edits) delete D.edits[l][id]; delete D.stats[id]; if (sv.sel === id) sv.sel = null; save(); refreshTracker(); undoable(before, `“${w ? w.gb : 'Word'}” removed`); return; }
       if (a === 'open') { wv.open[id] = !wv.open[id]; refreshTracker(); return; }
-      if (a === 'allk' || a === 'allu') { const m = p[a.slice(3)], ws = allWords().filter(w => w.cat === id && trackMatch(w)), on = !ws.every(w => m[w.id]); ws.forEach(w => { if (on) m[w.id] = 1; else delete m[w.id]; }); if (on) sfx('ok'); save(); refreshTracker(); }
+      if (a === 'allk' || a === 'allu') { const m = p[a.slice(3)], ws = allWords().filter(w => w.cat === id && trackMatch(w)), on = !ws.every(w => m[w.id]), before = snap(), n = ws.filter(w => !!m[w.id] !== on).length; ws.forEach(w => { if (on) m[w.id] = 1; else delete m[w.id]; }); if (on) sfx('ok'); save(); refreshTracker(); undoable(before, `${n} word${n === 1 ? '' : 's'} ${on ? 'ticked' : 'unticked'}`); }
     };
-    body.oninput = e => { const t = e.target; if (t.dataset.note) { if (t.value.trim()) P().n[t.dataset.note] = t.value; else delete P().n[t.dataset.note]; save(); } if (t.dataset.own) { const c = P().custom.find(c => c.id === t.dataset.own); if (c) { c.label = t.value.slice(0, 40) || 'Untitled'; save(); } } };
+    body.oninput = e => { const t = e.target; if (t.dataset.note) { if (t.value.trim()) P().n[t.dataset.note] = t.value; else delete P().n[t.dataset.note]; save(); } if (t.dataset.own) { const c = P().custom.find(c => c.id === t.dataset.own); if (c) { c.label = t.value.slice(0, 40) || 'Untitled'; save(); } } if (t.dataset.ownpic) { const c = P().custom.find(c => c.id === t.dataset.ownpic); if (c) { c.pic = firstChar(t.value); save(); } } };
+    body.onchange = e => { const t = e.target; if (t.dataset.ownpic) t.value = firstChar(t.value) || '⭐'; };
     body.onsubmit = e => { e.preventDefault(); const f = e.target, v = f.w.value.trim(); if (!v) return; P().custom.push({ id: 'own-' + Date.now().toString(36), cat: f.dataset.add, label: v.slice(0, 40) }); save(); refreshTracker(); };
   }
-  function refreshTracker() { const y = scrollY; views.words(); scrollTo(0, y); }
+  /* first visible character, so a picture box keeps one whole emoji */
+  function firstChar(t) { t = String(t || '').trim(); if (!t) return ''; if (window.Intl && Intl.Segmenter) { for (const g of new Intl.Segmenter().segment(t)) return g.segment; } return Array.from(t)[0]; }
+  function refreshTracker() {
+    const y = scrollY, a = document.activeElement, d = a && a.dataset && a.closest('#wbody') ? a.dataset : null;
+    views.words(); scrollTo(0, y);
+    if (d && d.a && d.id) { const n = document.querySelector(`#wbody [data-a="${d.a}"][data-id="${CSS.escape(d.id)}"]`); if (n) n.focus({ preventScroll: true }); } // keep the place for keyboard users
+  }
   function ranked() {
     const W = allWords(), p = P(), c = {};
     W.forEach(w => { const x = c[w.cat] || (c[w.cat] = { t: 0, k: 0 }); x.t++; if (p.k[w.id]) x.k++; });
@@ -387,7 +449,7 @@
       if (p.p[w.id]) { s += 300; why.push('You starred it'); }
       if (w.need) { s += 35; why.push('Everyday need'); }
       if (RANK[w.lv] <= 2.5) why.push('Early word');
-      const x = c[w.cat]; if (x.k >= 3 && x.k / x.t >= .2) { s += Math.round(x.k / x.t * 40); why.push(`Knows ${x.k} ${CAT[w.cat].toLowerCase()}`); }
+      const x = c[w.cat]; if (x.k >= 3 && x.k / x.t >= .2) { s += Math.round(x.k / x.t * 40); why.push(`${x.k} known in ${CAT[w.cat].toLowerCase()}`); }
       const sg = signFor(w.id); if (!sg) s -= 60; else if (sg.conf >= 4) { s += 8; } else if (sg.conf <= 2) why.push('Check the sign first');
       if (!why.length) why.push(RANK[w.lv] <= 4 ? 'Earlier word' : 'Later word');
       return { w, s, why, i };
@@ -396,10 +458,10 @@
   function renderNext() {
     const L = ranked().slice(0, wv.n), W = allWords(), p = P(), gap = W.filter(w => p.k[w.id] && !p.u[w.id]);
     $('wbody').innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center"><h2 style="flex:1 1 240px">Next signs to learn</h2><div class="seg" role="group" aria-label="How many">${[5, 10, 20].map(n => `<button data-n="${n}" aria-pressed="${wv.n === n}">${n}</button>`).join('')}</div><button class="b soft" id="copyNext">Copy list</button></div>
-      <p class="small mut">Ranked by: words you’ve starred, everyday needs and feelings first, then first-words before later ones (using a level 1–8 list from a common UK core vocabulary), with a boost for topics she’s already doing well in.</p>
-      ${L.length ? `<ol class="nextcards">${L.map(({ w, why }) => `<li class="nc"><h3>${S().pics && w.pic ? w.pic + ' ' : ''}${esc(label(w))}</h3><div class="small mut">${esc(CAT[w.cat])}</div><div class="why">${why.map(y => `<span>${esc(y)}</span>`).join('')}</div><div class="wb" style="margin-top:auto"><button class="b soft" data-a="show" data-id="${esc(w.id)}">${ICON.play}Watch</button>${canEdit() ? `<button class="chk her" data-a="k" data-id="${esc(w.id)}" aria-pressed="false">${ICON.tick}Can sign it</button><button class="ic pin" data-a="p" data-id="${esc(w.id)}" aria-pressed="${!!p.p[w.id]}" aria-label="Star">${ICON.star}</button>` : ''}</div></li>`).join('')}</ol>` : '<p class="empty">Every word is ticked. Add new ones in the word list.</p>'}
+      <p class="small mut">Ranked by: words you’ve starred, everyday needs and feelings first, then first-words before later ones (using a level 1–8 list from a common UK core vocabulary), with a boost for topics that are already going well.</p>
+      ${L.length ? `<ol class="nextcards">${L.map(({ w, why }) => `<li class="nc"><h3>${S().pics && w.pic ? `<span aria-hidden="true">${w.pic}</span> ` : ''}${esc(label(w))}</h3>${canEdit() ? `<button class="ic pin" data-a="p" data-id="${esc(w.id)}" aria-pressed="${!!p.p[w.id]}" aria-label="Star ${esc(label(w))} to learn next">${ICON.star}</button>` : p.p[w.id] ? `<span class="ic pin on" role="img" aria-label="Starred">${ICON.star}</span>` : ''}<div class="small mut">${esc(CAT[w.cat])}</div><div class="why">${why.map(y => `<span>${esc(y)}</span>`).join('')}</div><div class="wb" style="margin-top:auto"><button class="b soft" data-a="show" data-id="${esc(w.id)}">${ICON.play}Watch</button>${canEdit() ? `<button class="chk her" data-a="k" data-id="${esc(w.id)}" aria-pressed="false">${ICON.tick}Can sign it</button>` : ''}</div></li>`).join('')}</ol>` : '<p class="empty">Every word is ticked. Add new ones in the word list.</p>'}
       <div id="copyOut"></div><h2 style="margin-top:22px">Signs in use that the rest of us should learn</h2>
-      ${gap.length ? `<div class="cat">${gap.map(w => `<div class="w"><div class="wl"><span class="lab">${esc(label(w))}</span><span class="small mut">${p.n[w.id] ? esc(p.n[w.id]) : 'No note yet – add one in the word list.'}</span></div><div class="wb"><button class="b soft" data-a="show" data-id="${esc(w.id)}">${ICON.play}Watch</button>${canEdit() ? `<button class="chk us" data-a="u" data-id="${esc(w.id)}" aria-pressed="false">${ICON.tick}We know it</button>` : ''}</div></div>`).join('')}</div>` : '<p class="empty">None. Everyone can read every sign she’s ticked for.</p>'}`;
+      ${gap.length ? `<div class="cat">${gap.map(w => `<div class="w"><div class="wl"><span class="lab">${esc(label(w))}</span><span class="small mut">${p.n[w.id] ? esc(p.n[w.id]) : 'No note yet – add one in the word list.'}</span></div><div class="wb"><button class="b soft" data-a="show" data-id="${esc(w.id)}">${ICON.play}Watch</button>${canEdit() ? `<button class="chk us" data-a="u" data-id="${esc(w.id)}" aria-pressed="false">${ICON.tick}We know it</button>` : ''}</div></div>`).join('')}</div>` : '<p class="empty">None. Everyone can read every sign that’s ticked.</p>'}`;
     $('wbody').onclick = e => {
       const n = e.target.closest('[data-n]'); if (n) { wv.n = +n.dataset.n; renderNext(); return; }
       if (e.target.closest('#copyNext')) { const t = 'Next signs to learn:\n' + L.map((x, i) => `${i + 1}. ${label(x.w)}`).join('\n') + (gap.length ? '\n\nSigns in use that we should all learn:\n' + gap.map(w => '- ' + label(w) + (p.n[w.id] ? ': ' + p.n[w.id] : '')).join('\n') : ''); copyText(t, 'copyOut'); return; }
@@ -502,7 +564,7 @@
   /* ================= GAMES view (menu) – games themselves are in games.js ================= */
   /* id, colour class, title, description, picture */
   const GAMECARDS = [
-    ['show', 'g1', 'Show me!', 'A word appears and your child signs it. A grown-up taps the big green button when it’s right.', '🙌'],
+    ['show', 'g1', 'Show me!', 'A word appears and your child signs it. A grown-up taps when it’s right.', '🙌'],
     ['guess', 'g2', 'What’s my sign?', 'Your character signs a word. Pick the right word from the choices.', '🤔'],
     ['balloons', 'g3', 'Balloon pop', 'Watch the sign, then pop the balloon with the right word before it floats away.', '🎈'],
     ['match', 'g5', 'Sign match', 'A memory game: turn over a card to see a sign, then find the word that matches.', '🃏'],
@@ -525,8 +587,13 @@
   function gameCards() {
     const n = D.gamePlays || {}, idx = id => GAMECARDS.findIndex(g => g[0] === id);
     const list = GAMECARDS.slice().sort((a, b) => { const fa = (n[a[0]] || 0) > 5, fb = (n[b[0]] || 0) > 5; if (fa !== fb) return fa ? -1 : 1; if (fa) return (n[b[0]] - n[a[0]]) || idx(a[0]) - idx(b[0]); return idx(a[0]) - idx(b[0]); });
-    const card = ([id, cls, t, d, art]) => `<button class="gc ${cls}" data-g="${id}"><h3>${t}</h3><p>${d}</p><span class="art" aria-hidden="true">${art}</span></button>`;
+    const card = ([id, cls, t, d, art]) => `<button class="gc ${cls}" data-g="${id}"><span class="gt">${t}</span><span class="gd">${d}</span><span class="art" aria-hidden="true">${art}</span></button>`;
     return card(['random', 'g16 rnd', 'Random', 'Can’t choose? Play a surprise game!', '🎲']) + list.map(card).join('');
+  }
+  function stickerBook(st) {
+    if (!st.length) return '<div class="stickerbook"><span class="none">No stickers yet – finish a game to earn one!</span></div>';
+    const n = new Map(); st.forEach(x => n.set(x, (n.get(x) || 0) + 1)); const all = window.GAMES ? GAMES.STICKERS : [], left = all.filter(x => !n.has(x)).length;
+    return `<p class="small mut" style="margin:4px 0 0;font-weight:700">${left ? `${n.size} of ${n.size + left} collected` : 'You’ve collected them all! 🏆'}</p><div class="stickerbook">${[...n].map(([x, c]) => `<span>${x}${c > 1 ? `<sup>×${c}</sup>` : ''}</span>`).join('')}${'<i aria-hidden="true">?</i>'.repeat(left)}</div>`;
   }
   views.games = function () {
     const st = D.stickers;
@@ -535,8 +602,8 @@
       ${canEdit() ? '' : '<div hidden>'}<h2 style="margin-top:22px">Which words?</h2>
       <div class="chips" id="poolChips" style="margin-top:8px">${[['learning', 'Known + starred'], ['known', 'Known signs'], ['starred', 'Starred to learn'], ['all', 'All signs']].map(([v, t]) => `<button class="chip" data-p="${v}" aria-pressed="${S().game.pool === v}">${t}</button>`).join('')}</div>
       <p class="small mut" id="poolInfo"></p>${canEdit() ? '' : '</div>'}
-      <h2 style="margin-top:18px">Sticker book</h2><div class="stickerbook">${st.length ? st.map(s => `<span title="Earned">${s}</span>`).join('') : '<span class="none">No stickers yet – finish a game to earn one!</span>'}</div>`;
-    const info = () => { $('poolInfo').textContent = (window.GAMES ? GAMES.pool().length : 0) + ' words in play. Change rounds and choices in Settings.'; };
+      <h2 style="margin-top:18px">Sticker book</h2>${stickerBook(st)}`;
+    const info = () => { const n = window.GAMES ? GAMES.pool().length : 0; $('poolInfo').textContent = `${n} word${n === 1 ? '' : 's'} in play. Change rounds and choices in Settings → Games.`; };
     $('poolChips').onclick = e => { const b = e.target.closest('[data-p]'); if (!b) return; if (!canEdit()) { askUnlock(); return; } S().game.pool = b.dataset.p; save(); $('poolChips').querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', c.dataset.p === S().game.pool)); info(); };
     document.querySelector('.gamecards').onclick = e => { const b = e.target.closest('[data-g]'); if (b) location.hash = 'game-' + b.dataset.g; };
     info();
@@ -546,23 +613,33 @@
   let unlocked = false, lastUse = Date.now();
   function canEdit() { return unlocked; }
   ['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { lastUse = Date.now(); }, true));
-  setInterval(() => { if (unlocked && Date.now() - lastUse > 15 * 60 * 1000) { unlocked = false; updateLock(); if ($('modal').hidden) route(); } }, 30000);
-  function updateLock() { const b = $('lockBtn'); if (!b) return; b.innerHTML = unlocked ? ICON.unlock : ICON.lock; b.setAttribute('aria-label', unlocked ? 'Grown-up mode is on – tap to lock' : 'Locked – grown-ups tap to unlock'); b.classList.toggle('open', unlocked); document.documentElement.toggleAttribute('data-unlocked', !!unlocked); if (stage && current === 'signs') setTimeout(() => stage.layout(), 0); }
+  setInterval(() => { if (unlocked && Date.now() - lastUse > 15 * 60 * 1000) { unlocked = false; updateLock(); if (!$('modal').hidden) closeModal(); refreshView(); } }, 30000);
+  function updateLock() { const b = $('lockBtn'); if (!b) return; b.innerHTML = unlocked ? ICON.unlock : ICON.lock; b.setAttribute('aria-label', unlocked ? 'Grown-up mode is on – tap to lock' : 'Locked – grown-ups tap to unlock'); b.title = unlocked ? 'Lock' : 'Unlock (grown-ups)'; b.classList.toggle('open', unlocked); document.documentElement.toggleAttribute('data-unlocked', !!unlocked); if (stage && current === 'signs') setTimeout(() => stage.layout(), 0); }
   function askUnlock(then) {
     const pin = S().pin; const a = 3 + Math.floor(Math.random() * 7), b = 3 + Math.floor(Math.random() * 7);
     openModal('Grown-ups only', `<p style="margin-top:0;font-weight:700">${pin ? 'Enter the PIN to unlock.' : `To unlock, what is <span style="font-size:24px">${a} × ${b}</span>?`}</p>
       <form id="ulForm" class="row" style="display:flex;gap:8px;flex-wrap:wrap"><input type="${pin ? 'password' : 'text'}" id="ulIn" inputmode="numeric" autocomplete="off" aria-label="${pin ? 'PIN' : 'Answer'}" style="width:160px;font-size:22px"><button class="b go">Unlock</button></form><p id="ulMsg" class="small" style="color:var(--no);font-weight:700;min-height:1.5em"></p>
       <p class="small mut">Unlocking lets you tick words, write notes, adjust signs and change settings. It locks again after 15 minutes without use.</p>`, body => {
       const inp = $('ulIn'); setTimeout(() => inp.focus(), 50);
-      $('ulForm').onsubmit = e => { e.preventDefault(); const v = inp.value.trim(); if (pin ? v === pin : +v === a * b) { unlocked = true; lastUse = Date.now(); updateLock(); closeModal(); toast('Unlocked for grown-ups'); if (then) then(); else route(); } else { $('ulMsg').textContent = 'Not quite – try again.'; inp.value = ''; inp.focus(); } };
+      $('ulForm').onsubmit = e => { e.preventDefault(); const v = inp.value.trim(); if (pin ? v === pin : +v === a * b) { unlocked = true; lastUse = Date.now(); updateLock(); closeModal(); refreshView(); toast('Unlocked for grown-ups'); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { }); if (then) then(); } else { $('ulMsg').textContent = 'Not quite – try again.'; inp.value = ''; inp.focus(); } };
     });
   }
-  function toggleLock() { if (unlocked) { unlocked = false; updateLock(); route(); toast('Locked'); } else askUnlock(); }
+  function toggleLock() { if (unlocked) { unlocked = false; sv.edit = false; updateLock(); refreshView(); toast('Locked'); } else askUnlock(); }
 
   /* ================= modal ================= */
-  let onModalClose = null;
-  function openModal(title, html, bind, onClose) { document.documentElement.classList.add('modal-open'); $('modalTitle').textContent = title; $('modal').querySelector('.sheet').classList.toggle('narrow', title === 'Settings'); $('modalBody').innerHTML = html; $('modal').hidden = false; $('modalBody').scrollTop = 0; onModalClose = onClose || null; if (bind) bind($('modalBody')); $('modalClose').focus(); }
-  function closeModal() { document.documentElement.classList.remove('modal-open'); $('modal').hidden = true; $('modalBody').innerHTML = ''; const cb = onModalClose; onModalClose = null; if (cb) cb(); }
+  let onModalClose = null, modalFrom = null;
+  function openModal(title, html, bind, onClose, cls) {
+    if ($('modal').hidden) modalFrom = document.activeElement;
+    document.documentElement.classList.add('modal-open'); document.querySelector('.bar').inert = $('main').inert = true;
+    $('modalTitle').textContent = title; $('modal').querySelector('.sheet').className = 'sheet ' + (cls || '');
+    $('modalBody').innerHTML = html; $('modal').hidden = false; $('modalBody').scrollTop = 0; onModalClose = onClose || null; if (bind) bind($('modalBody')); $('modalClose').focus();
+  }
+  function closeModal() {
+    document.documentElement.classList.remove('modal-open'); document.querySelector('.bar').inert = $('main').inert = false;
+    const cb = onModalClose; onModalClose = null; if (cb) cb();
+    $('modal').hidden = true; $('modalBody').innerHTML = '';
+    if (modalFrom && modalFrom.isConnected) modalFrom.focus({ preventScroll: true }); modalFrom = null;
+  }
   $('modalClose').onclick = closeModal;
   $('modal').addEventListener('click', e => { if (e.target === $('modal')) closeModal(); });
   addEventListener('keydown', e => { if (e.key === 'Escape' && !$('modal').hidden) closeModal(); });
@@ -573,46 +650,45 @@
   function openChar() {
     const homeSlot = HOST.parentElement;
     const same = (a, b) => a && b && a.type === b.type && a.variant === b.variant && (a.tone ?? null) === (b.tone ?? null) && (a.outfit || null) === (b.outfit || null);
-    let tab = (D.favs || []).some(f => same(f, S().char)) ? 'fav' : S().char.type;
-    const draw = body => {
+    let tab = (D.favs || []).some(f => same(f, S().char)) ? 'fav' : S().char.type, run = 0;
+    const list = () => {
       const c = S().char, favs = D.favs || [], T = CHARS.TYPES.find(t => t.id === (tab === 'fav' ? c.type : tab)) || CHARS.TYPES[0];
-      PARK.appendChild(HOST);
-      const tabs = [['fav', '★ Favourites']].concat(CHARS.TYPES.map(t => [t.id, t.name]));
-      const grid = tab === 'fav'
+      $('cvars').innerHTML = tab === 'fav'
         ? (favs.length ? `<div class="vars">${favs.map((f, i) => { const FT = CHARS.TYPES.find(t => t.id === f.type), FV = FT && FT.variants.find(v => v.id === f.variant); return FV ? `<button class="var" data-fav="${i}" aria-pressed="${same(f, c)}"><img alt="" data-sel='${esc(JSON.stringify(f))}'><span>${esc(FV.name)}</span></button>` : ''; }).join('')}</div>`
           : '<p class="small mut" style="margin:10px 0 0">Characters you use for a few signs will appear here, so they’re quick to find again.</p>')
         : `<div class="vars">${T.variants.map(v => `<button class="var" data-v="${v.id}" aria-pressed="${c.type === T.id && c.variant === v.id}"><img alt="" data-sel='${esc(JSON.stringify({ type: T.id, variant: v.id }))}'><span>${esc(v.name)}</span></button>`).join('')}</div>`;
-      const showOpts = tab === 'fav' || c.type === T.id;
-      body.innerHTML = `<div id="cslot" style="margin-bottom:12px"></div><div class="types">${tabs.map(([id, n]) => `<button class="chip" data-t="${id}" aria-pressed="${id === tab}">${esc(n)}</button>`).join('')}</div>
-        ${grid}
-        ${showOpts && T.skinOpt ? `<div class="set"><span class="lbl">${T.skinOpt === 'fur' ? 'Fur shade' : 'Skin tone'}</span><div class="row"><button class="b soft" data-tone="" aria-pressed="${c.tone == null}">Default</button>${CHARS.TONES.map((t, i) => `<button class="sw" data-tone="${i}" aria-pressed="${c.tone === i}" aria-label="Shade ${i + 1}" style="background:${T.skinOpt === 'fur' ? CHARS.shade(T.variants.find(v => v.id === c.variant).fur, [1.35, 1.2, 1.05, .9, .75, .6][i]) : t}"></button>`).join('')}</div></div>` : ''}
-        ${showOpts ? `<div class="set"><span class="lbl">${esc(T.outfitLabel)}</span><div class="row"><button class="b soft" data-out="" aria-pressed="${!c.outfit}">Default</button>${CHARS.OUTFITS.map(o => `<button class="sw" data-out="${o}" aria-pressed="${c.outfit === o}" aria-label="Colour ${o}" style="background:${o}"></button>`).join('')}</div></div>` : ''}
-        <div class="set"><span class="lbl">Background</span><div class="row">${STAGE.BGS.map(b => `<button class="bgsw" data-bg="${b.id}" aria-pressed="${S().bg === b.id}" aria-label="${esc(b.name)}" title="${esc(b.name)}" style="background:${b.css}"></button>`).join('')}</div></div>`;
-      mountStage($('cslot'));
-      HOST.style.height = '300px'; if (stage) stage.layout();
       // thumbnails rendered one by one so the dialog opens instantly
-      const imgs = [...body.querySelectorAll('img[data-sel]')]; let i = 0;
-      const next = () => { if (i >= imgs.length || !imgs[i].isConnected) return; imgs[i].src = thumbFor(JSON.parse(imgs[i].dataset.sel)); i++; setTimeout(next, 10); }; next();
+      const imgs = [...$('cvars').querySelectorAll('img[data-sel]')], me = ++run; let i = 0;
+      const next = () => { if (me !== run || i >= imgs.length || !imgs[i].isConnected) return; imgs[i].src = thumbFor(JSON.parse(imgs[i].dataset.sel)); i++; setTimeout(next, 10); }; next();
     };
-    openModal('Choose a character', '', body => {
-      draw(body);
+    const opts = () => {
+      const c = S().char, T = CHARS.TYPES.find(t => t.id === c.type) || CHARS.TYPES[0];
+      $('copts').innerHTML = `${T.skinOpt ? `<div class="set"><span class="lbl">${T.skinOpt === 'fur' ? 'Fur shade' : 'Skin tone'}</span><div class="row"><button class="b soft" data-tone="" aria-pressed="${c.tone == null}">Default</button>${CHARS.TONES.map((t, i) => `<button class="sw" data-tone="${i}" aria-pressed="${c.tone === i}" aria-label="Shade ${i + 1}" style="background:${T.skinOpt === 'fur' ? CHARS.shade(T.variants.find(v => v.id === c.variant).fur, [1.35, 1.2, 1.05, .9, .75, .6][i]) : t}"></button>`).join('')}</div></div>` : ''}
+        <div class="set"><span class="lbl">${esc(T.outfitLabel)}</span><div class="row"><button class="b soft" data-out="" aria-pressed="${!c.outfit}">Default</button>${CHARS.OUTFITS.map((o, i) => `<button class="sw" data-out="${o}" aria-pressed="${c.outfit === o}" aria-label="Colour ${i + 1}" style="background:${o}"></button>`).join('')}</div></div>
+        <div class="set"><span class="lbl">Background</span><div class="row">${STAGE.BGS.map(b => `<button class="bgsw" data-bg="${b.id}" aria-pressed="${S().bg === b.id}" aria-label="${esc(b.name)}" title="${esc(b.name)}" style="background:${b.css}"></button>`).join('')}</div></div>`;
+    };
+    openModal('Choose a character', `<div class="cpick"><div class="cprev"><div id="cslot"></div></div><div class="types" id="ctypes" role="group" aria-label="Kinds of character">${[['fav', '★ Favourites']].concat(CHARS.TYPES.map(t => [t.id, t.name])).map(([id, n]) => `<button class="chip" data-t="${id}" aria-pressed="${id === tab}">${esc(n)}</button>`).join('')}</div><div id="cvars"></div><div id="copts"></div></div>`, body => {
+      mountStage($('cslot')); if (stage) stage.set({ view: 'front' }); list(); opts();
+      const on = body.querySelector('#ctypes [aria-pressed=true]'); if (on) $('ctypes').scrollLeft = on.offsetLeft - $('ctypes').offsetLeft - 20;
       body.onclick = e => {
         const b = e.target.closest('button'); if (!b) return; const c = S().char;
-        if (b.dataset.t) { tab = b.dataset.t; draw(body); return; }
+        if (b.dataset.t) { tab = b.dataset.t; $('ctypes').querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', x === b)); list(); return; }
         if (b.dataset.bg) { S().bg = b.dataset.bg; save(); applyStage(); body.querySelectorAll('[data-bg]').forEach(x => x.setAttribute('aria-pressed', x === b)); return; }
         if (b.dataset.fav != null) { S().char = clone(D.favs[+b.dataset.fav]); }
         else if (b.dataset.v) { S().char = { type: tab, variant: b.dataset.v, tone: c.type === tab ? c.tone : null, outfit: null }; }
         else if (b.dataset.tone != null) c.tone = b.dataset.tone === '' ? null : +b.dataset.tone;
         else if (b.dataset.out != null) c.outfit = b.dataset.out || null;
         else return;
-        save(); applyChar(); if (stage) { stage.stop(); stage.cheer(); } draw(body);
+        save(); applyChar(); if (stage) { stage.stop(); stage.cheer(); }
+        body.querySelectorAll('.var').forEach(x => x.setAttribute('aria-pressed', b.classList.contains('var') ? x === b : x.dataset.fav != null ? same(D.favs[+x.dataset.fav], S().char) : x.getAttribute('aria-pressed') === 'true'));
+        const f = b.dataset.tone != null ? `[data-tone="${b.dataset.tone}"]` : b.dataset.out != null ? `[data-out="${b.dataset.out}"]` : ''; opts(); if (f) { const n = $('copts').querySelector(f); if (n) n.focus(); }
       };
-    }, () => { HOST.style.height = ''; if (homeSlot && homeSlot.isConnected) mountStage(homeSlot); else route(); });
+    }, () => { if (homeSlot && homeSlot.isConnected) { mountStage(homeSlot); if (stage) stage.set({ view: current === 'signs' || current === 'review' ? S().view : 'front' }); } else route(); }, 'wide');
   }
   $('charBtn').onclick = openChar;
 
   /* ================= settings ================= */
-    const REQ_EMAIL = 'sign-pals@f.redmond.email';
+  const REQ_EMAIL = 'sign-pals@f.redmond.email';
   const STABS = [['signs', 'Signs'], ['looks', 'Looks'], ['sound', 'Sound'], ['games', 'Games'], ['grown', 'Grown-ups'], ['about', 'About']];
   let setTab = 'signs';
   function openSettings() {
@@ -623,8 +699,8 @@
     const tog = (key, t) => `<label class="toggle"><input type="checkbox" data-tog="${key}" ${s[key] ? 'checked' : ''}>${t}</label>`;
     const voices = ('speechSynthesis' in window) ? speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)) : [];
     openModal('Settings', `
-      <div class="stabs" role="tablist">${STABS.map(([k, t]) => `<button role="tab" data-stab="${k}" aria-selected="${setTab === k}">${t}</button>`).join('')}</div>
-      <div class="stab" data-tab="signs"${setTab === 'signs' ? '' : ' hidden'}>
+      <div class="stabs" role="tablist" aria-label="Settings">${STABS.map(([k, t]) => `<button role="tab" id="st-${k}" aria-controls="sp-${k}" data-stab="${k}" aria-selected="${setTab === k}" tabindex="${setTab === k ? 0 : -1}">${t}</button>`).join('')}</div>
+      <div class="stab" role="tabpanel" id="sp-signs" aria-labelledby="st-signs" data-tab="signs"${setTab === 'signs' ? '' : ' hidden'}>
       ${il('Spellings and speech', seg('words', [['auto', 'Match sign language'], ['gb', 'UK English'], ['us', 'US English']]))}
       ${il('Signing hand', seg('hand', [['right', 'Right-handed'], ['left', 'Left-handed (mirror)']]))}
       ${il('Signing speed', seg('speed', [[.5, 'Slow'], [.75, 'Steady'], [1, 'Normal'], [1.25, 'Quick']]))}
@@ -633,52 +709,59 @@
         <div id="reqMsg" style="flex-basis:100%"></div>
         <p class="small mut" style="flex-basis:100%;margin:0">Looking for Makaton? The Makaton Charity’s licence doesn’t allow me to distribute their signs. However, you can use the signs for personal or family use. Choose Personal above for instructions on downloading from their library and having AI build the import file.</p></div>
       <div id="persWrap"${s.lang === 'personal' ? '' : ' hidden'}>${personalSection()}</div>
-      </div><div class="stab" data-tab="looks"${setTab === 'looks' ? '' : ' hidden'}>
+      </div><div class="stab" role="tabpanel" id="sp-looks" aria-labelledby="st-looks" data-tab="looks"${setTab === 'looks' ? '' : ' hidden'}>
       ${il('Theme', seg('theme', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']]))}
       <div class="set togs">${tog('pics', 'Show pictures with words')}${tog('big', 'Bigger text')}${tog('reduce', 'Less movement (no confetti)')}</div>
-      </div><div class="stab" data-tab="sound"${setTab === 'sound' ? '' : ' hidden'}>
+      </div><div class="stab" role="tabpanel" id="sp-sound" aria-labelledby="st-sound" data-tab="sound"${setTab === 'sound' ? '' : ' hidden'}>
       <div class="set togs">${tog('speak', 'Say the word out loud when signing')}${tog('sfx', 'Game sounds')}</div>
       ${voices.length ? il('<label for="voice">Voice</label>', `<select id="voice"><option value="">Best match</option>${voices.map(v => `<option${v.name === s.voice ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</select>`) : ''}
-      </div><div class="stab" data-tab="games"${setTab === 'games' ? '' : ' hidden'}>
+      </div><div class="stab" role="tabpanel" id="sp-games" aria-labelledby="st-games" data-tab="games"${setTab === 'games' ? '' : ' hidden'}>
       ${il('Rounds', seg('rounds', [[5, '5'], [8, '8'], [12, '12']], 'game'))}
       ${il('Choices', seg('choices', [[2, '2'], [3, '3'], [4, '4']], 'game'))}
       <div class="set" id="stkWrap">${stickerEdit()}</div>
-      </div><div class="stab" data-tab="grown"${setTab === 'grown' ? '' : ' hidden'}>
+      </div><div class="stab" role="tabpanel" id="sp-grown" aria-labelledby="st-grown" data-tab="grown"${setTab === 'grown' ? '' : ' hidden'}>
       <div class="set il"><span class="lbl">Lock PIN</span>
         <div class="row"><input type="text" id="pinIn" inputmode="numeric" maxlength="8" placeholder="${s.pin ? 'PIN set – type a new one' : 'Optional PIN (4–8 numbers)'}" aria-label="PIN" style="width:250px"><button class="b soft" id="pinSave">${s.pin ? 'Delete PIN' : 'Save PIN'}</button></div></div>
+      ${window.SYNC ? SYNC.section() : ''}
       <div class="set"><span class="lbl">Back up and move</span>
         <div class="row"><span class="small" style="font-weight:800;min-width:56px">File:</span><button class="b soft" id="expFile">Download backup</button><label class="b soft" style="cursor:pointer">Restore from file<input type="file" id="impFile" accept=".json,application/json" hidden></label></div>
-        <p class="small mut" style="margin:4px 0 0">Everything: words, notes, settings, sign changes, stickers and your personal set. Restoring replaces what’s on this device.</p>
+        <p class="small mut" style="margin:4px 0 0">Everything: words, notes, settings, sign changes, stickers, game counts and your personal set. Restoring replaces what’s on this device.</p>
         <div class="row" style="margin-top:12px"><span class="small" style="font-weight:800;min-width:56px">Words:</span><button class="b soft" id="progCopy">Copy our-words code</button></div>
         <textarea id="progText" rows="2" placeholder="Paste an our-words code here" style="margin-top:8px"></textarea><div class="row" style="margin-top:6px"><button class="b soft" id="progMerge">Add to this device</button><button class="b soft" id="progReplace">Replace this device’s words</button></div>
         <div id="progOut"></div><div id="expOut"></div>
-        <div class="row" style="margin-top:12px"><button class="b soft dan" id="resetAll">Reset everything</button></div></div>
-      </div><div class="stab" data-tab="about"${setTab === 'about' ? '' : ' hidden'}>
-      <div class="set"><p class="small mut">The animations were made from written descriptions and are not official. Each sign shows how sure the app is. If your child’s school or therapist signs something differently, use theirs and adjust the sign here. <button class="b soft" id="aboutBtn" style="margin-top:6px">Licences and sources</button></p></div></div>`, body => {
+        <div class="row" style="margin-top:12px"><button class="b soft dan" id="resetAll">Reset everything</button></div>${window.SYNC && SYNC.on() ? '<p class="small mut" style="margin:4px 0 0">Resetting also stops syncing on this device. Your other devices keep their words.</p>' : ''}</div>
+      </div><div class="stab" role="tabpanel" id="sp-about" aria-labelledby="st-about" data-tab="about"${setTab === 'about' ? '' : ' hidden'}>
+      <div class="set"><p style="margin-top:0">The animations were made from written descriptions and are not official. Each sign shows how sure the app is. If your child’s school or therapist signs something differently, use theirs and adjust the sign here.</p><div class="row" style="margin-top:12px"><button class="b soft" id="aboutBtn">Licences and sources</button></div></div></div>`, body => {
       body.onclick = e => {
         const b = e.target.closest('button'); if (!b) return;
         if (b.dataset.k) { const v = isNaN(+b.dataset.v) ? b.dataset.v : +b.dataset.v; if (b.dataset.sub) s[b.dataset.sub][b.dataset.k] = v; else s[b.dataset.k] = v; b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); if (b.dataset.k === 'lang') { $('persWrap').hidden = v !== 'personal'; $('reqMsg').innerHTML = ''; } save(); applyAll(); return; }
-        if (b.dataset.stab) { setTab = b.dataset.stab; body.querySelectorAll('[data-stab]').forEach(x => x.setAttribute('aria-selected', x === b)); body.querySelectorAll('.stab').forEach(x => x.hidden = x.dataset.tab !== setTab); body.scrollTop = 0; return; }
+        if (b.dataset.stab) { setTab = b.dataset.stab; body.querySelectorAll('[data-stab]').forEach(x => { x.setAttribute('aria-selected', x === b); x.tabIndex = x === b ? 0 : -1; }); body.querySelectorAll('.stab').forEach(x => x.hidden = x.dataset.tab !== setTab); body.scrollTop = 0; return; }
         if (personalClick(b, body)) return;
-        if (b.dataset.stk != null) { D.stickers.splice(+b.dataset.stk, 1); save(); $('stkWrap').innerHTML = stickerEdit(); return; }
-        if (b.id === 'stkClear') { if (b.dataset.arm !== '1') { b.dataset.arm = '1'; b.textContent = 'Tap again to remove them all'; return; } D.stickers = []; save(); $('stkWrap').innerHTML = stickerEdit(); toast('Stickers removed'); return; }
+        if (window.SYNC && SYNC.click(b)) return;
+        if (b.dataset.stk != null) { const before = snap(); D.stickers.splice(+b.dataset.stk, 1); save(); $('stkWrap').innerHTML = stickerEdit(); undoable(before, 'Sticker removed'); return; }
+        if (b.id === 'stkClear') { if (b.dataset.arm !== '1') { b.dataset.arm = '1'; b.textContent = 'Tap again to remove them all'; return; } const before = snap(); D.stickers = []; save(); $('stkWrap').innerHTML = stickerEdit(); undoable(before, 'Stickers removed'); return; }
         if (b.id === 'progCopy') { encodeProgress().then(code => copyText(code, 'progOut')); return; }
         if (b.id === 'progMerge' || b.id === 'progReplace') { pasteProgress($('progText').value, b.id === 'progReplace'); return; }
         if (b.id === 'langOther') { const m = $('reqMsg'), open = !m.innerHTML; const subj = encodeURIComponent('Sign Pals: please add another sign language'); m.innerHTML = open ? `<div class="detail" style="margin-top:8px"><b>Other sign languages aren’t in Sign Pals yet.</b><p style="margin:6px 0 0">To ask for one, email <a href="mailto:${REQ_EMAIL}?subject=${subj}">${REQ_EMAIL}</a></p></div>` : ''; return; }
         if (b.id === 'pinSave') { const v = ($('pinIn').value || '').trim(); if (v && !/^\d{4,8}$/.test(v)) { toast('Use 4 to 8 numbers'); return; } s.pin = v; save(); $('pinIn').value = ''; $('pinIn').placeholder = v ? 'PIN set – type a new one' : 'Optional PIN (4–8 numbers)'; b.textContent = v ? 'Delete PIN' : 'Save PIN'; toast(v ? 'PIN saved' : 'PIN deleted – a sum is used instead'); return; }
         if (b.id === 'aboutBtn') { closeModal(); openAbout(); return; }
         if (b.id === 'expFile') { const blob = new Blob([JSON.stringify(exportData(), null, 1)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'sign-pals-backup-' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); toast('Backup downloaded'); return; }
-        if (b.id === 'resetAll') { if (b.dataset.arm !== '1') { b.dataset.arm = '1'; b.textContent = 'Tap again to erase everything'; return; } D = fresh(); save(); closeModal(); applyAll(); route(); toast('Everything reset'); }
+        if (b.id === 'resetAll') { if (b.dataset.arm !== '1') { b.dataset.arm = '1'; b.textContent = 'Tap again to erase everything'; return; } const before = snap(); if (window.SYNC) SYNC.leave(); D = fresh(); sv.sel = null; save(); closeModal(); applyAll(); route(); undoable(before, 'Everything reset'); return; }
+        if (b.id === 'impGo' && pendingImport) { const before = snap(), d = pendingImport; pendingImport = null; D = merge(Object.assign({}, D, d, { settings: Object.assign({}, D.settings, d.settings || {}) })); sv.sel = null; save(); closeModal(); applyAll(); route(); undoable(before, 'Backup restored'); return; }
+        if (b.id === 'impNo') { pendingImport = null; $('expOut').innerHTML = ''; }
       };
+      body.onkeydown = e => { const t = e.target.closest('[data-stab]'); if (!t || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return; const all = [...body.querySelectorAll('[data-stab]')], n = all[(all.indexOf(t) + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length]; n.click(); n.focus(); };
       body.oninput = e => { if (e.target.id === 'pinIn') $('pinSave').textContent = !e.target.value.trim() && s.pin ? 'Delete PIN' : 'Save PIN'; };
       body.onchange = e => {
         const t = e.target;
+        if (t.dataset.syncg && window.SYNC) { SYNC.toggle(t); return; }
         if (t.dataset.tog) { s[t.dataset.tog] = t.checked; save(); applyAll(); }
         if (t.id === 'persFile' && t.files[0]) { const r = new FileReader(); r.onload = () => personalUpload(r.result); r.readAsText(t.files[0]); t.value = ''; }
         if (t.id === 'voice') { s.voice = t.value; save(); speak('Hello'); }
-        if (t.id === 'impFile' && t.files[0]) { const r = new FileReader(); r.onload = () => importText(r.result, null, true); r.readAsText(t.files[0]); }
+        if (t.id === 'impFile' && t.files[0]) { const r = new FileReader(); r.onload = () => importText(r.result); r.readAsText(t.files[0]); t.value = ''; }
       };
-    });
+      if (window.SYNC) SYNC.drawQr();
+    }, refreshView, 'narrow');
   }
   function stickerEdit() {
     const st = D.stickers;
@@ -686,10 +769,9 @@
   }
   /* ================= personal sign sets ================= */
   function personalSection() {
-    const p = PERS(), n = p ? Object.keys(p.signs).length : 0;
+    const p = PERS(), n = p ? Object.keys(p.signs).length : 0, un = p ? Object.values(p.signs).filter(x => x.unchecked).length : 0;
     return `<div class="set"><span class="lbl">Personal sign set</span>
-      ${p ? `<p class="small" style="font-weight:700;margin:0 0 8px">${n} sign${n === 1 ? '' : 's'} changed and ${(p.checked || []).length} checked as the same as the ${p.base === 'asl' ? 'US' : 'UK'} signs.</p>
-` : `<p class="small mut" style="margin:0 0 8px">No personal set on this device yet, so the UK signs are used.</p>`}
+      ${p ? `<p class="small" style="font-weight:700;margin:0 0 8px">${n} sign${n === 1 ? '' : 's'} changed and ${(p.checked || []).length} checked as the same as the ${p.base === 'asl' ? 'US' : 'UK'} signs.${un ? ` ${un} of the changed signs ${un === 1 ? 'hasn’t' : 'haven’t'} been checked yet.` : ''}</p>` : `<p class="small mut" style="margin:0 0 8px">No personal set on this device yet, so the UK signs are used.</p>`}
       <ol class="steps">
         <li><button class="b soft" id="dlGo">Download template</button> <span class="small mut">based on ${p && p.base === 'asl' ? 'US' : 'UK'}</span></li>
         <li>For Makaton: join as a <b>Premium</b> member at <a href="https://makaton.org" target="_blank" rel="noopener">makaton.org</a>.</li>
@@ -698,7 +780,7 @@
         <li>Give an AI that can read pictures (e.g. Claude) the template and one stage’s drawings (one zip) at a time, with this instruction: <button class="b soft" id="mkCopy" style="margin-top:4px">Copy instruction</button><span id="mkCopyOut"></span></li>
         <li>Save the AI’s reply as a file, upload it and choose <b>Add to your set</b>. Repeat steps 5–6 for each stage: <label class="b soft" style="cursor:pointer;margin-top:4px">Upload set<input type="file" id="persFile" accept=".json,.txt,.md,application/json,text/plain" hidden></label> or paste it: <textarea id="persPasteText" rows="2" placeholder="Paste the reply here" style="margin-top:6px"></textarea><button class="b soft" id="persPasteGo" style="margin-top:6px">Use pasted set</button></li>
         <li>To use the set on another device: Grown-ups → <b>Download backup</b> here, then <b>Restore from file</b> there. (This copies everything, including Our words.)</li>
-        <li>Review every sign for accuracy: play each one and compare it with its drawing, as AI makes mistakes. Fix any that are wrong with <b>Adjust sign</b>.</li>
+        <li>Review every sign for accuracy: play each one and compare it with its drawing, as AI makes mistakes. The filter on the Signs page can show just the signs <b>Checked for our set</b> or <b>Not checked yet</b>. Fix any that are wrong with <b>Adjust sign</b>.</li>
       </ol>
       <div id="persOut"></div>
       </div>`;
@@ -707,11 +789,11 @@
   function personalClick(b, body) {
     const out = $('persOut');
     if (b.id === 'dlGo') {
-      const p = PERS(), base = p ? p.base : 'uk', scope = 'all';
+      const p = PERS(), base = p ? p.base : 'uk';
       out.innerHTML = '<p class="small mut">Getting the sign descriptions…</p>';
       PERSONAL.loadSource(err => {
         if (err) { out.innerHTML = `<p class="small">${esc(err.message)}</p>`; return; }
-        const words = allWords().filter(w => w.cat !== 'abc' || scope === 'all' || scope === 'cat:abc').filter(w => scope === 'all' || (scope === 'ours' ? (P().k[w.id] || P().p[w.id]) : 'cat:' + w.cat === scope)).map(w => ({ id: w.id, label: label(w), topic: (CAT[w.cat] && (CAT[w.cat].name || CAT[w.cat])) || w.cat }));
+        const words = allWords().map(w => ({ id: w.id, label: label(w), topic: CAT[w.cat] || w.cat }));
         const doc = PERSONAL.instructions({ base, personal: null, words });
         download('sign-pals-template-' + base + '.json', JSON.stringify(doc, null, 1));
         out.innerHTML = `<p class="small">Downloaded ${doc.signs.length} signs. Give the file to an AI assistant with what you want changed, save its reply as a file, then upload it here.</p>`;
@@ -737,10 +819,12 @@
       const already = canAdd ? r.ok.filter(x => p.signs[x.id] && (p.signs[x.id].desc || '') === (x.src.desc || '')).length : 0;
       const prevChk = canAdd ? new Set([...(p.checked || []), ...Object.keys(p.signs)]) : new Set();
       const fresh = r.ok.filter(x => !prevChk.has(x.id)).length + r.checkedSame.filter(id => !prevChk.has(id)).length;
+      const loose = r.ok.filter(x => x.src.unchecked).length;
       const warn = !r.ok.length && !r.checkedSame.length ? `<p class="small" style="margin:6px 0 0;font-weight:700">Nothing in this file is changed or checked. To start your set again from the ${parsed.base === 'asl' ? 'US' : 'UK'} signs, choose Replace.</p>`
-        : canAdd && !fresh ? `<p class="small" style="margin:6px 0 0;font-weight:700">Nothing new here – every sign in this file is already in your set. The AI may not have compared the new drawings. Try one stage (one zip) at a time.</p>` : '';
+        : canAdd && !fresh && !loose ? `<p class="small" style="margin:6px 0 0;font-weight:700">Nothing new here – every sign in this file is already in your set. The AI may not have compared the new drawings. Try one stage (one zip) at a time.</p>` : '';
       out.innerHTML = `<div class="detail" style="margin-top:8px"><b>This file</b> (based on the ${parsed.base === 'asl' ? 'US' : 'UK'} signs)
         <p class="small" style="margin:6px 0 0">${r.ok.length} changed sign${r.ok.length === 1 ? '' : 's'} ready${already ? ` (${already} already in your set)` : ''}${r.checkedSame.length ? ` · ${r.checkedSame.length} checked and unchanged` : ''}${r.same ? ` · ${r.same} the same as before` : ''}${r.unknown.length ? ` · ${r.unknown.length} not recognised` : ''}${r.bad.length ? ` · ${r.bad.length} with problems (left out)` : ''}.</p>
+        ${loose ? `<p class="small" style="margin:6px 0 0">${loose} of the changed signs ${loose === 1 ? 'is' : 'are'} marked in the file as <b>not</b> compared with a drawing, so ${loose === 1 ? 'it' : 'they'} won’t get a tick.</p>` : ''}
         ${warn}${canAdd ? '<p class="small mut" style="margin:4px 0 0">“Add” keeps what’s already checked. “Replace” starts the set again from this file.</p>' : ''}
         ${r.ok.length ? `<p class="small mut" style="margin:4px 0 0">${r.ok.slice(0, 30).map(x => esc(nameOf(x.id))).join(', ')}${r.ok.length > 30 ? '…' : ''}</p>` : ''}
         ${r.bad.length ? `<details style="margin-top:6px"><summary class="small">Problems</summary><ul class="small">${r.bad.slice(0, 40).map(x => `<li><b>${esc(nameOf(x.id))}</b>: ${esc(x.errs.join('; '))}</li>`).join('')}</ul><p class="small mut">You can paste these problems back to the AI and ask it to fix them.</p></details>` : ''}
@@ -760,7 +844,7 @@
       D.personal = { base: parsed.base, made: Date.now(), signs, checked: [...chk] };
       for (const id in res) delete D.edits.personal[id];
       S().lang = 'personal'; pending = null; save(); applyAll();
-      toast(`${Object.keys(res).length} signs added`);
+      { const n = Object.keys(res).length + r.checkedSame.length; toast(n ? `${n} sign${n === 1 ? '' : 's'} ${mode === 'add' ? 'added' : 'in your set'}` : 'Your set now starts from the ' + (parsed.base === 'asl' ? 'US' : 'UK') + ' signs'); }
       closeModal(); openSettings();
       if (fails.length) setTimeout(() => { const o = $('persOut'); if (o) o.innerHTML = `<p class="small">${fails.length} sign(s) couldn’t be animated and were left out: ${esc(fails.map(f => f.id).join(', '))}</p>`; }, 50);
     });
@@ -790,28 +874,35 @@
   async function pasteProgress(text, replace) {
     const out = $('progOut');
     let d; try { d = await decodeProgress(text); } catch (e) { out.innerHTML = `<p class="small">${esc(e.message || 'That code couldn’t be read. Copy it again and paste the whole thing.')}</p>`; return; }
-    const P0 = P();
+    const P0 = P(), before = snap();
     if (replace) { P0.k = {}; P0.u = {}; P0.p = {}; P0.n = {}; P0.ver = {}; P0.custom = []; }
     const mine = new Map((P0.custom || []).map(c => [c.id, c])); d.custom.forEach(c => mine.set(c.id, Object.assign({}, mine.get(c.id) || {}, c))); P0.custom = [...mine.values()];
     d.k.forEach(id => P0.k[id] = 1); d.u.forEach(id => P0.u[id] = 1); d.p.forEach(id => P0.p[id] = 1);
     for (const id in d.n) if (d.n[id]) P0.n[id] = String(d.n[id]).slice(0, 500);
     for (const id in d.ver) P0.ver[id] = d.ver[id];
-    save(); applyAll(); if (current !== 'signs') route();
+    save(); applyAll(); undoable(before, replace ? 'Words replaced' : 'Words added');
     out.innerHTML = `<p class="small">Done: ${d.k.length} known signs, ${d.u.length} we can read, ${d.p.length} starred${d.custom.length ? `, ${d.custom.length} of your own words` : ''} ${replace ? 'now on this device' : 'added to this device'}.</p>`;
     $('progText').value = '';
   }
 
   /* ================= request for the AI (personal sets) ================= */
   const AI_PROMPT = 'I am attaching (1) the template file from the Sign Pals app (JSON, from “Download template”) and (2) line drawings of signs (for example from the Makaton Library; each file name is the word). Go through EVERY drawing. For each one, find the sign in the JSON with the same word and compare the drawing with that sign’s "description" and "keys". If it is the same sign, set "checked" to true and change nothing else (keep the keys exactly as they are). If it is different (a different handshape, place, palm direction, movement, or number of hands), rewrite that sign’s "keys" and "description" to match the drawing, following the "format" section of the file exactly, set "howSure" from 1 to 5 for how clearly the drawing shows it, use "note" for anything unclear, and set "checked" to true. Your reply must include every sign you compared – the matching ones as well as the changed ones – and no others. Drawings for words that are not in the JSON can be ignored. Keep "basedOn" as it is. Reply with only the JSON, in the same format as the file (you can leave out READ_ME_FIRST and format). At the end of the JSON add "drawingsNotMatched": a list of drawing names you could not match to a word.';
-  function exportData() { return { app: 'sign-pals', version: 1, exported: new Date().toISOString(), settings: D.settings, progress: D.progress, edits: D.edits, reviews: D.reviews, stats: D.stats, stickers: D.stickers, favs: D.favs, personal: D.personal }; }
-  function importText(text, btn, sure) {
-    let d; try { d = JSON.parse(text); } catch (e) { toast('That isn’t a backup'); return; }
-    if (!d || typeof d !== 'object') { toast('That isn’t a backup'); return; }
+  function exportData() { return { app: 'sign-pals', version: 1, exported: new Date().toISOString(), settings: D.settings, progress: D.progress, edits: D.edits, reviews: D.reviews, stats: D.stats, stickers: D.stickers, gamePlays: D.gamePlays, favs: D.favs, personal: D.personal }; }
+  let pendingImport = null;
+  /* read a backup and show what's in it; nothing changes until "Restore" is pressed */
+  function importText(text) {
+    const out = $('expOut'), no = m => { out.innerHTML = `<p class="small" style="font-weight:700">${m}</p>`; }; pendingImport = null;
+    let d; try { d = JSON.parse(text); } catch (e) { no('That file isn’t a Sign Pals backup.'); return; }
+    if (!d || typeof d !== 'object') { no('That file isn’t a Sign Pals backup.'); return; }
+    if (d.kind === 'personal-sign-set') { no('That’s a personal sign set, not a backup. Upload it in the Signs tab: choose Personal, then step 6.'); return; }
     // also accept the old tracker's data
     if ((d.app && /tracker/.test(d.app)) || (d.k && !d.progress)) d = { progress: { k: d.k, u: d.u, p: d.p, n: d.n, custom: d.custom } };
-    if (!d.progress && !d.settings) { toast('That isn’t a backup'); return; }
-    if (!sure && btn && btn.dataset.arm !== '1') { btn.dataset.arm = '1'; btn.textContent = 'Tap again to replace your data'; return; }
-    D = merge(Object.assign({}, D, d, { settings: Object.assign({}, D.settings, d.settings || {}) })); save(); closeModal(); applyAll(); route(); toast('Restored');
+    if (!d.progress && !d.settings) { no('That file isn’t a Sign Pals backup.'); return; }
+    pendingImport = d;
+    const cnt = o => Object.keys(o || {}).length, n = cnt((d.progress || {}).k), when = d.exported && !isNaN(new Date(d.exported)) ? ' from ' + new Date(d.exported).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+    const has = [`${n} known sign${n === 1 ? '' : 's'}`, okSet(d.personal) ? `a personal set (${cnt(d.personal.signs)} changed)` : '', (d.stickers || []).length ? `${d.stickers.length} stickers` : ''].filter(Boolean);
+    out.innerHTML = `<div class="detail" style="margin-top:8px"><b>Backup${when}</b><p class="small" style="margin:6px 0 0">It has ${esc(has.join(', '))}. This device has ${cnt(P().k)} known signs, which will be replaced.${window.SYNC && SYNC.on() ? ' <b>Your other synced devices will change to match.</b>' : ''}</p><div class="row" style="margin-top:8px"><button class="b go" id="impGo">Restore</button><button class="b soft" id="impNo">Cancel</button></div></div>`;
+    out.scrollIntoView({ block: 'nearest' }); $('impGo').focus();
   }
   function openAbout() {
     openModal('Licences and sources', `<div class="lic">
@@ -819,7 +910,7 @@
       <h3>UK signs</h3><p>The UK set follows common British Sign Language (BSL) based key signs. BSL is a language, so the signs themselves are free to use. Published sign dictionaries, drawings, symbols and videos are protected, so none are reproduced here. Branded signing programmes also own their names, symbols and line drawings; this app doesn’t use any of them.</p>
       <p>Good places to check a sign: BSL SignBank (University College London) and your child’s school or speech and language therapist.</p>
       <h3>US signs</h3><p>Where US signs are included they were checked against the phonology coding in ASL-LEX 2.0 (Sehyr, Caselli, Cohen-Goldberg &amp; Emmorey, 2021), licensed CC BY-NC 4.0. Non-commercial use only.</p>
-      <h3>Software</h3><p>3D drawing uses three.js (MIT licence). Fonts are Fredoka and Nunito (SIL Open Font Licence) from Google Fonts.</p>
+      <h3>Software</h3><p>3D drawing uses three.js (MIT licence). Fonts are Fredoka and Nunito (SIL Open Font Licence). Everything is included with the app, so it doesn’t load anything from other websites.</p>
       <h3>Accuracy</h3><p>Each sign is marked from “very sure” to “a guess”. Treat anything below “fairly sure” as a starting point to check, and use the editor to match the version your child is taught.</p></div>`);
   }
   $('setBtn').onclick = openSettings;
@@ -828,9 +919,13 @@
   function applyAll() { applyTheme(); applyStage(); applyChar(); if (current === 'signs' && $('grid')) renderGrid(); }
 
   /* ================= start ================= */
-  window.APP = { canEdit: () => unlocked, askUnlock, D: () => D, S, P, save, allWords, byId, label, signFor, hasSign, playSign, mountStage, stage: () => stage, speak, sfx, confetti, toast, esc, ICON, CAT, route, applyStage };
+  /* used by sync.js */
+  const restore = json => { D = merge(JSON.parse(json)); save(); applyAll(); };
+  const clearShared = () => { const f = fresh(); D.progress = f.progress; D.edits = f.edits; D.personal = null; D.stickers = []; D.gamePlays = {}; D.stats = {}; sv.sel = null; };
+  const idle = () => $('modal').hidden && !sv.edit && !current.startsWith('game-') && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || '');
+  window.APP = { blank, snap, undoable, restore, clearShared, idle, refreshView, applyAll, openModal, closeModal, copyText, canEdit: () => unlocked, askUnlock, D: () => D, S, P, save, allWords, byId, label: nice, sameSign, signFor, hasSign, playSign, mountStage, stage: () => stage, speak, sfx, confetti, toast, esc, ICON, CAT, route, applyStage };
   if (ADMIN) { const a = document.createElement('a'); a.href = '#review'; a.dataset.view = 'review'; a.textContent = 'Review'; document.querySelector('.nav').appendChild(a); }
   applyAll(); updateLock();
-  if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => { };
+  if ('speechSynthesis' in window) speechSynthesis.getVoices(); // wakes up the voice list, which browsers load in the background
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', route); else setTimeout(route, 0);
 })();

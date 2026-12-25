@@ -66,7 +66,8 @@
     let drag = null;
     canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: S.yaw }; });
     G.addEventListener('pointermove', e => { if (!drag) return; S.yaw = Math.max(-170, Math.min(170, drag.y + (e.clientX - drag.x) * .5)); needs = true; });
-    G.addEventListener('pointerup', () => { drag = null; });
+    ['pointerup', 'pointercancel'].forEach(ev => G.addEventListener(ev, () => { drag = null; }));
+    canvas.addEventListener('webglcontextrestored', () => { needs = true; }); // phones can drop the 3D view while the app is in the background
 
     function frame(now) {
       requestAnimationFrame(frame);

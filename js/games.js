@@ -27,30 +27,29 @@
     for (let i = 1; i < out.length; i++) if (out[i] === out[i - 1] && weighted.length > 1) out[i] = weighted[(i + 1) % weighted.length];
     return out;
   }
+  /* wrong answers: never the same label or the same sign as the word, or as each other */
+  const clash = (a, b) => a.id === b.id || A.label(a) === A.label(b) || A.sameSign(a.id, b.id);
+  function pickFrom(src, n, taken) { const out = []; for (const w of src) { if (out.length >= n) break; if (!taken.concat(out).some(o => clash(o, w))) out.push(w); } return out; }
   function distractors(word, n) {
-    const all = A.allWords().filter(w => A.hasSign(w.id) && w.id !== word.id && A.label(w) !== A.label(word));
-    const pl = pool().filter(w => w.id !== word.id);
-    const src = shuffle(pl.length >= n + 2 ? pl : all);
-    const out = []; for (const w of src) { if (out.length >= n) break; if (!out.some(o => A.label(o) === A.label(w))) out.push(w); }
-    return out;
+    const out = pickFrom(shuffle(pool()), n, [word]);
+    return out.length >= n ? out : out.concat(pickFrom(shuffle(A.allWords().filter(w => A.hasSign(w.id))), n - out.length, [word].concat(out)));
   }
   const pic = w => A.S().pics && w.pic ? `<span class="pic" aria-hidden="true">${w.pic}</span>` : '';
 
   function shell(id) {
-    const total = G.list.length;
-    $('main').innerHTML = `<div class="game"><div class="ghead"><button class="b" id="gQuit">✕ Stop</button><h2>${TITLES[id]}</h2><div class="stars" aria-label="${G.stars} stars">${Array.from({ length: total }, (_, i) => `<span class="${i < G.stars ? '' : 'off'}">⭐</span>`).join('')}</div></div>
-      <div><div id="gslot"></div><div class="ctl" id="gctl"></div></div><div id="gpanel"></div></div>`;
-    A.mountStage($('gslot'));
+    $('main').innerHTML = `<div class="game g-${id}"><div class="ghead"><button class="b" id="gQuit">✕ Stop</button><h1>${TITLES[id]}</h1><div class="stars" role="img"></div></div>
+      <div class="gstage"><div id="gslot"></div><div class="ctl" id="gctl"></div></div><div id="gpanel"></div></div>`;
+    A.mountStage($('gslot')); if (A.stage()) A.stage().set({ view: 'front' }); starBar();
     $('gQuit').onclick = () => { clearAll(); location.hash = 'games'; };
   }
-  function starBar() { const el = document.querySelector('.ghead .stars'); if (!el) return; el.innerHTML = Array.from({ length: G.list.length }, (_, i) => `<span class="${i < G.stars ? '' : 'off'}">⭐</span>`).join(''); }
+  function starBar() { const el = document.querySelector('.ghead .stars'); if (!el) return; const n = G.list.length; el.setAttribute('aria-label', `${G.stars} of ${n} stars`); el.innerHTML = `<b class="cnt">⭐ ${G.stars}/${n}</b>` + Array.from({ length: n }, (_, i) => `<span class="${i < G.stars ? '' : 'off'}">⭐</span>`).join(''); }
   function celebrate(x, y) { const st = A.stage(); A.sfx('ok'); A.confetti(110, x, y); if (st) st.cheer(); }
   function next() { G.i++; if (G.i >= G.list.length) return finish(); G.round(); }
   function finish() {
     clearAll(); const D = A.D(), st = A.stage();
     const owned = new Set(D.stickers), fresh = STICKERS.filter(s => !owned.has(s)), sticker = pick(fresh.length ? fresh : STICKERS);
     D.stickers.push(sticker); A.save();
-    $('gpanel').innerHTML = `<div class="result"><h2>${G.stars >= G.list.length - 1 ? 'Superstar!' : 'Well done!'}</h2><p class="bigstars">${'⭐'.repeat(G.stars) || '🌟'}</p><p style="font-weight:800">You earned a sticker:</p><p style="font-size:84px;margin:0;line-height:1.1">${sticker}</p>
+    $('gpanel').innerHTML = `<div class="result"><h2>${G.stars >= G.list.length - 1 ? 'Superstar!' : 'Well done!'}</h2><p class="bigstars">${'⭐'.repeat(G.stars) || '🌟'}</p><p style="font-weight:800">You earned a sticker:</p><p class="won">${sticker}</p>${fresh.length ? `<p class="small mut" style="font-weight:700;margin:4px 0 0">${STICKERS.length - fresh.length + 1} of ${STICKERS.length} collected</p>` : ''}
       <div class="parent"><button class="b go big" id="again">Play again</button><a class="b big" href="#games">More games</a></div></div>`;
     $('gctl').innerHTML = '';
     $('again').onclick = () => start(G.rnd ? 'random' : G.id);
@@ -80,7 +79,7 @@
     const w = G.list[G.i], n = Math.max(2, A.S().game.choices), opts = shuffle([w].concat(distractors(w, n - 1))); G.tries = 0;
     $('stageCap').textContent = '';
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
-    $('gpanel').innerHTML = `<div class="prompt" style="min-height:0;padding:12px"><span style="font:600 26px Fredoka,sans-serif">What am I signing?</span></div><div class="choices">${opts.map(o => `<button class="choice" data-id="${esc(o.id)}">${pic(o)}<span>${esc(A.label(o))}</span></button>`).join('')}</div>`;
+    $('gpanel').innerHTML = `<div class="prompt" style="min-height:0;padding:12px"><span style="font:600 26px Fredoka,sans-serif">What am I signing?</span></div><div class="choices n${opts.length}">${opts.map(o => `<button class="choice" data-id="${esc(o.id)}">${pic(o)}<span>${esc(A.label(o))}</span></button>`).join('')}</div>`;
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 500);
     $('replay').onclick = () => play(); $('slow').onclick = () => play(.5);
@@ -105,7 +104,7 @@
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
     $('gpanel').innerHTML = `<div class="sky" id="sky" aria-label="Balloons">${opts.map((o, i) => `<button class="balloon" data-id="${esc(o.id)}" style="--c:${COLS[(i + G.i) % COLS.length]}"><span class="bb"></span><span class="t">${pic(o)}${esc(A.label(o))}</span><span class="str"></span></button>`).join('')}</div>`;
     const sky = $('sky'), H = () => sky.clientHeight, Wd = () => sky.clientWidth;
-    const bs = [...sky.querySelectorAll('.balloon')].map((el, i) => ({ el, x: (i + .5) / opts.length, y: H() + 40 + i * 70, v: .35 + Math.random() * .2, ph: Math.random() * 6, done: false }));
+    const bs = [...sky.querySelectorAll('.balloon')].map((el, i) => ({ el, x: (i + .5) / opts.length, y: H() * .55 + i * 80, v: .35 + Math.random() * .2, ph: Math.random() * 6, done: false }));
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 400);
     $('replay').onclick = () => play(); $('slow').onclick = () => play(.5);
@@ -115,7 +114,7 @@
       if (!paused) bs.forEach(b => { if (b.done) return; b.y -= b.v * dt * .06 * (A.S().reduce ? .6 : 1); b.ph += dt * .002; if (b.y < -200) b.y = H() + 30; const wob = Math.sin(b.ph) * 10; b.el.style.left = (b.x * Wd() + wob) + 'px'; b.el.style.top = b.y + 'px'; });
       raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick); G.tries = 0;
+    tick(last); G.tries = 0;
     sky.onclick = e => {
       const el = e.target.closest('.balloon'); if (!el || el.disabled) return; G.tries++;
       const r = el.getBoundingClientRect();
@@ -146,8 +145,8 @@
     const n = G.list.length, cards = shuffle(G.list.flatMap(w => [{ w, t: 'sign' }, { w, t: 'word' }]));
     let open = [], busy = false, found = 0, moves = 0;
     $('stageCap').textContent = '';
-    $('gctl').innerHTML = `<span class="small mut" style="font-weight:700">Turn over two cards. A 🎬 card makes me sign; find the word that goes with it!</span>`;
-    $('gpanel').innerHTML = `<div class="memo" id="memo">${cards.map((c, i) => `<button class="mc" data-i="${i}" aria-label="Card ${i + 1}"><span class="back" aria-hidden="true">★</span><span class="front">${c.t === 'sign' ? '<span class="pic">🎬</span><span>Watch!</span>' : `${pic(c.w)}<span>${esc(A.label(c.w))}</span>`}</span></button>`).join('')}</div>`;
+    $('gctl').innerHTML = '';
+    $('gpanel').innerHTML = `<p class="small mut" style="font-weight:700;margin:0 0 8px">Turn over two cards. A 🎬 card makes me sign; find the word that goes with it!</p><div class="memo" id="memo">${cards.map((c, i) => `<button class="mc" data-i="${i}" aria-label="Card ${i + 1}"><span class="back" aria-hidden="true">★</span><span class="front">${c.t === 'sign' ? '<span class="pic">🎬</span><span>Watch!</span>' : `${pic(c.w)}<span>${esc(A.label(c.w))}</span>`}</span></button>`).join('')}</div>`;
     $('memo').onclick = e => {
       const b = e.target.closest('.mc'); if (!b || busy || b.classList.contains('up')) return;
       const c = cards[+b.dataset.i]; b.classList.add('up'); open.push({ b, c }); A.sfx('tap');
@@ -187,11 +186,11 @@
 
   /* ---------- Feed the monster: tap the food that was signed ---------- */
   function monster() {
-    const w = G.list[G.i], foods = G.extra, opts = shuffle([w].concat(shuffle(foods.filter(f => f.id !== w.id && A.label(f) !== A.label(w))).slice(0, Math.max(2, A.S().game.choices) - 1)));
+    const w = G.list[G.i], foods = G.extra, opts = shuffle([w].concat(pickFrom(shuffle(foods), Math.max(2, A.S().game.choices) - 1, [w])));
     $('stageCap').textContent = ''; G.tries = 0;
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
-    $('gpanel').innerHTML = `<div class="mwrap"><div class="monster" id="mon" aria-label="A hungry monster"><i class="eye l"></i><i class="eye r"></i><b class="mouth"></b><span class="tooth a"></span><span class="tooth b"></span></div><p class="mtalk" id="mtalk">I’m hungry! Feed me what the sign says!</p></div>
-      <div class="foods" id="foods">${opts.map(o => `<button class="food" data-id="${esc(o.id)}"><span class="pic">${o.pic || '🍽️'}</span><span>${esc(A.label(o))}</span></button>`).join('')}</div>`;
+    $('gpanel').innerHTML = `<div class="mwrap"><div class="monster" id="mon" role="img" aria-label="A hungry monster"><i class="eye l"></i><i class="eye r"></i><b class="mouth"></b><span class="tooth a"></span><span class="tooth b"></span></div><p class="mtalk" id="mtalk">I’m hungry! Feed me what the sign says!</p></div>
+      <div class="foods n${opts.length}" id="foods">${opts.map(o => `<button class="food" data-id="${esc(o.id)}"><span class="pic">${o.pic || '🍽️'}</span><span>${esc(A.label(o))}</span></button>`).join('')}</div>`;
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 450);
     $('replay').onclick = () => play(); $('slow').onclick = () => play(.5);
@@ -222,7 +221,7 @@
       const target = 360 - (ti * step + step / 2); G.rot = G.rot - (G.rot % 360) + 360 * 4 + target;
       $('wh').style.transform = `rotate(${G.rot}deg)`;
       later(() => {
-        A.sfx('ok'); A.speak(A.label(w));
+        A.sfx('ok'); A.speak(A.label(w)); $('spin').hidden = true; $('wh').parentElement.classList.add('done');
         $('wres').innerHTML = `<div class="prompt" style="margin-top:12px">${pic(w)}<span class="word">${esc(A.label(w))}</span><span class="mut small" style="font-weight:700">Can you sign it?</span></div>
           <div class="parent"><button class="b ok" id="yes">✓ Did it!</button><button class="b" id="show">${A.ICON.play}Show me</button><button class="b soft" id="skip">Skip</button></div>`;
         $('show').onclick = () => A.playSign(w.id, { loop: false });
@@ -289,8 +288,8 @@
     $('stageCap').textContent = '';
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
     const parts = Array.from({ length: total }, (_, i) => `<span class="rp${i === total - 1 ? ' nose' : i === 0 ? ' fins' : ''}${i < G.built ? ' on' : ''}" style="--c:${TCOL[i % TCOL.length]}">${i === Math.floor(total / 2) ? '<b class="win"></b>' : ''}</span>`).reverse().join('');
-    $('gpanel').innerHTML = `<div class="launch"><div class="rocket" id="rk">${parts}<i class="flame" aria-hidden="true">🔥</i></div><div class="lside"><span style="font:600 22px Fredoka,sans-serif">Build the rocket!</span><span class="small mut" style="font-weight:700" id="rkn">${G.built} of ${total} pieces</span>
-      <div class="choices" style="margin-top:8px">${opts.map(o => `<button class="choice" data-id="${esc(o.id)}">${pic(o)}<span>${esc(A.label(o))}</span></button>`).join('')}</div></div></div>`;
+    $('gpanel').innerHTML = `<div class="launch"><div class="rocket" id="rk" style="--n:${total}">${parts}<i class="flame" aria-hidden="true">🔥</i></div><div class="lside"><span style="font:600 22px Fredoka,sans-serif">Build the rocket!</span><span class="small mut" style="font-weight:700" id="rkn">${G.built} of ${total} pieces</span></div>
+      <div class="choices n${opts.length}">${opts.map(o => `<button class="choice" data-id="${esc(o.id)}">${pic(o)}<span>${esc(A.label(o))}</span></button>`).join('')}</div></div>`;
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 500);
     $('replay').onclick = () => play(); $('slow').onclick = () => play(.5);
@@ -346,10 +345,10 @@
   function picsRound() {
     const w = G.list[G.i], n = Math.max(2, A.S().game.choices); G.tries = 0;
     const others = shuffle(G.extra.filter(o => o.id !== w.id && o.pic !== w.pic)), opts = [w];
-    for (const o of others) { if (opts.length >= n) break; if (!opts.some(x => x.pic === o.pic)) opts.push(o); }
+    for (const o of others) { if (opts.length >= n) break; if (!opts.some(x => x.pic === o.pic || clash(x, o))) opts.push(o); }
     $('stageCap').textContent = '';
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
-    $('gpanel').innerHTML = `<div class="prompt" style="min-height:0;padding:12px"><span style="font:600 26px Fredoka,sans-serif">Which picture is it?</span></div><div class="choices picks">${shuffle(opts).map(o => `<button class="choice" data-id="${esc(o.id)}" aria-label="${esc(A.label(o))}"><span class="bigpic" aria-hidden="true">${o.pic}</span><span class="reveal">${esc(A.label(o))}</span></button>`).join('')}</div>`;
+    $('gpanel').innerHTML = `<div class="prompt" style="min-height:0;padding:12px"><span style="font:600 26px Fredoka,sans-serif">Which picture is it?</span></div><div class="choices picks n${opts.length}">${shuffle(opts).map(o => `<button class="choice" data-id="${esc(o.id)}" aria-label="${esc(A.label(o))}"><span class="bigpic" aria-hidden="true">${o.pic}</span><span class="reveal">${esc(A.label(o))}</span></button>`).join('')}</div>`;
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 500);
     $('replay').onclick = () => play(); $('slow').onclick = () => play(.5);
@@ -401,8 +400,8 @@
     const pos = v => Math.min(100, v / total * 100);
     $('stageCap').textContent = '';
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
-    $('gpanel').innerHTML = `<div class="track" aria-label="Race track"><div class="lane"><span class="racer" id="rMe" style="left:${pos(G.me)}%">🏎️</span></div><div class="lane"><span class="racer flip" id="rT" style="left:${pos(G.tort)}%">🐢</span></div><i class="flag" aria-hidden="true">🏁</i></div>
-      <div class="choices">${opts.map(o => `<button class="choice" data-id="${esc(o.id)}">${pic(o)}<span>${esc(A.label(o))}</span></button>`).join('')}</div>`;
+    $('gpanel').innerHTML = `<div class="rtrack" role="img" aria-label="Race track"><div class="lane"><span class="racer" id="rMe" style="left:${pos(G.me)}%">🏎️</span></div><div class="lane"><span class="racer flip" id="rT" style="left:${pos(G.tort)}%">🐢</span></div><i class="flag" aria-hidden="true">🏁</i></div>
+      <div class="choices n${opts.length}">${opts.map(o => `<button class="choice" data-id="${esc(o.id)}">${pic(o)}<span>${esc(A.label(o))}</span></button>`).join('')}</div>`;
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 500);
     $('replay').onclick = () => play(); $('slow').onclick = () => play(.5);
@@ -430,7 +429,7 @@
     G.tries = 0; let done = false, turn = 0;
     $('stageCap').textContent = '';
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
-    $('gpanel').innerHTML = `<div class="prompt" style="min-height:0;padding:10px"><span style="font:600 24px Fredoka,sans-serif">Tap the pal with the right word!</span></div><div class="holes" id="holes">${Array.from({ length: 6 }, (_, i) => `<div class="hole"><button class="pal" data-h="${i}" tabindex="-1"><span class="who" aria-hidden="true"></span><span class="t"></span></button></div>`).join('')}</div>`;
+    $('gpanel').innerHTML = `<div class="prompt" style="min-height:0;padding:10px"><span style="font:600 24px Fredoka,sans-serif">Tap the pal with the right word!</span></div><div class="holes" id="holes">${Array.from({ length: 6 }, (_, i) => `<div class="hole"><button class="pal" data-h="${i}" tabindex="-1" aria-label="Empty hole"><span class="who" aria-hidden="true"></span><span class="t"></span></button></div>`).join('')}</div>`;
     const holes = [...$('holes').querySelectorAll('.pal')], speed = A.S().reduce ? 1.4 : 1;
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 400);
@@ -466,7 +465,7 @@
     const w = G.list[G.i], cats = G.extra; G.tries = 0;
     $('stageCap').textContent = '';
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
-    $('gpanel').innerHTML = `<div class="prompt" style="min-height:0;padding:12px"><span style="font:600 24px Fredoka,sans-serif">Which basket does it go in?</span></div><div class="baskets">${cats.map(c => `<button class="basket" data-c="${c.id}"><span class="bp" aria-hidden="true">${CATPIC[c.id] || '🧺'}</span><span>${esc(c.name)}</span><span class="bin" aria-hidden="true">🧺<b>${G.sorted[c.id] || ''}</b></span></button>`).join('')}</div>`;
+    $('gpanel').innerHTML = `<div class="prompt" style="min-height:0;padding:12px"><span style="font:600 24px Fredoka,sans-serif">Which basket does it go in?</span></div><div class="baskets n${cats.length}">${cats.map(c => `<button class="basket" data-c="${c.id}"><span class="bp" aria-hidden="true">${CATPIC[c.id] || '🧺'}</span><span>${esc(c.name)}</span><span class="bin" aria-hidden="true">🧺<b>${G.sorted[c.id] || ''}</b></span></button>`).join('')}</div>`;
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 500);
     $('replay').onclick = () => play(); $('slow').onclick = () => play(.5);
@@ -484,17 +483,19 @@
   /* ---------- Beat the clock: as many right answers as you can before the time runs out ---------- */
   function clock() {
     const tok = (G.tok = (G.tok || 0) + 1);
-    if (G.i === 0 && !G.t0) { G.t0 = performance.now(); G.limit = (A.S().reduce ? 120 : 75) * 1000; G.paused = 0; }
+    if (G.i === 0 && !G.limit) { G.limit = G.left = (A.S().reduce ? 120 : 75) * 1000; }
+    let was = performance.now();
     const w = G.list[G.i], n = Math.max(2, A.S().game.choices), opts = shuffle([w].concat(distractors(w, n - 1))); G.tries = 0;
     $('stageCap').textContent = '';
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
-    $('gpanel').innerHTML = `<div class="timer"><span aria-hidden="true">⏱️</span><div class="tbar"><i id="tfill"></i></div><b id="tleft"></b></div><div class="choices">${opts.map(o => `<button class="choice" data-id="${esc(o.id)}">${pic(o)}<span>${esc(A.label(o))}</span></button>`).join('')}</div>`;
+    $('gpanel').innerHTML = `<div class="timer"><span aria-hidden="true">⏱️</span><div class="tbar"><i id="tfill"></i></div><b id="tleft"></b></div><div class="choices n${opts.length}">${opts.map(o => `<button class="choice" data-id="${esc(o.id)}">${pic(o)}<span>${esc(A.label(o))}</span></button>`).join('')}</div>`;
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 250);
     $('replay').onclick = () => play(); $('slow').onclick = () => play(.5);
     const tick = () => {
       if (G.tok !== tok) return;
-      const left = Math.max(0, G.limit - (performance.now() - G.t0)), f = $('tfill');
+      const now = performance.now(); if (!document.hidden && $('modal').hidden) G.left = Math.max(0, G.left - Math.min(now - was, 1000)); was = now; // stops while the app is in the background or a popup is open
+      const left = G.left, f = $('tfill');
       if (f) { f.style.width = (left / G.limit * 100) + '%'; f.classList.toggle('low', left < 15000); $('tleft').textContent = Math.ceil(left / 1000) + 's'; }
       if (left <= 0) { G.tok++; A.toast('Time’s up! ⏰'); $('gpanel').querySelectorAll('.choice').forEach(c => c.disabled = true); later(finish, 900); return; }
       later(tick, 200);
@@ -517,16 +518,16 @@
     const w = G.list[G.i], n = Math.max(2, Math.min(4, A.S().game.choices)), opts = shuffle([w].concat(distractors(w, n - 1))), total = G.list.length; G.tries = 0;
     $('stageCap').textContent = '';
     $('gctl').innerHTML = `<button class="b go" id="replay">${A.ICON.play}Watch again</button><button class="b" id="slow">Slowly</button>`;
-    $('gpanel').innerHTML = `<div class="river"><div class="rpath" aria-label="${G.i} of ${total} hops">${Array.from({ length: total }, (_, i) => `<i class="${i < G.i ? 'done' : i === G.i ? 'now' : ''}"></i>`).join('')}<span aria-hidden="true">🏡</span></div>
-      <div class="pads">${opts.map(o => `<button class="pad" data-id="${esc(o.id)}"><span class="lily" aria-hidden="true"></span><span class="t">${pic(o)}${esc(A.label(o))}</span></button>`).join('')}</div>
+    $('gpanel').innerHTML = `<div class="river"><div class="rpath" role="img" aria-label="${G.i} of ${total} hops">${Array.from({ length: total }, (_, i) => `<i class="${i < G.i ? 'done' : i === G.i ? 'now' : ''}"></i>`).join('')}<span aria-hidden="true">🏡</span></div>
+      <div class="pads n${opts.length}">${opts.map(o => `<button class="lpad" data-id="${esc(o.id)}"><span class="lily" aria-hidden="true"></span><span class="t">${pic(o)}${esc(A.label(o))}</span></button>`).join('')}</div>
       <div class="bank"><span class="frog" id="frog" aria-hidden="true">🐸</span></div></div>`;
     const play = sp => A.playSign(w.id, { loop: false, silent: true, noCaption: true, speed: sp });
     later(() => play(), 500);
     $('replay').onclick = () => play(); $('slow').onclick = () => play(.5);
     $('gpanel').onclick = e => {
-      const b = e.target.closest('.pad'); if (!b || b.disabled) return; G.tries++;
+      const b = e.target.closest('.lpad'); if (!b || b.disabled) return; G.tries++;
       if (b.dataset.id === w.id) {
-        $('gpanel').querySelectorAll('.pad').forEach(c => c.disabled = true); b.classList.add('right');
+        $('gpanel').querySelectorAll('.lpad').forEach(c => c.disabled = true); b.classList.add('right');
         stat(w.id, G.tries === 1); if (G.tries === 1) { G.stars++; starBar(); }
         const fr = $('frog'), a = fr.getBoundingClientRect(), t = b.getBoundingClientRect();
         fr.style.transform = `translate(${t.left + t.width / 2 - a.left - a.width / 2}px,${t.top + t.height * .35 - a.top - a.height / 2}px)`; fr.classList.add('hop');
@@ -545,12 +546,13 @@
     { const D = A.D(); D.gamePlays = D.gamePlays || {}; D.gamePlays[id] = (D.gamePlays[id] || 0) + 1; A.save(); }
     const allSigned = () => A.allWords().filter(w => A.hasSign(w.id) && w.cat !== 'abc');
     let list, extra = null;
-    if (id === 'match') list = shuffle(pool()).slice(0, Math.min(6, Math.max(3, pool().length)));
-    else if (id === 'bingo') { const p = shuffle(pool()); list = p.length >= 9 ? p.slice(0, 9) : p.concat(shuffle(allSigned().filter(w => !p.includes(w))).slice(0, 9 - p.length)); }
-    else if (id === 'monster') { const foods = allSigned().filter(w => w.cat === 'food'), pf = pool().filter(w => w.cat === 'food'); extra = foods; list = shuffle(pf.length >= 3 ? pf : foods).slice(0, A.S().game.rounds || 8); }
+    const distinct = (src, n) => pickFrom(src, n, []); // no two words that share a sign
+    if (id === 'match') list = distinct(shuffle(pool()), 6);
+    else if (id === 'bingo') { list = distinct(shuffle(pool()), 9); if (list.length < 9) list = list.concat(pickFrom(shuffle(allSigned()), 9 - list.length, list)); }
+    else if (id === 'monster') { const foods = allSigned().filter(w => w.cat === 'food'), pf = pool().filter(w => w.cat === 'food'); extra = foods; const from = shuffle(pf.length >= 3 ? pf : foods); list = Array.from({ length: Math.min(A.S().game.rounds || 8, from.length * 3) }, (_, i) => from[i % from.length]); }
     else if (id === 'pics') {
-      const withPic = allSigned().filter(w => w.pic), pp = pool().filter(w => w.pic), N = A.S().game.rounds || 8;
-      extra = withPic; list = pp.length >= 3 ? rounds(N * 3).filter(w => w.pic).slice(0, N) : shuffle(withPic).slice(0, N);
+      const clear = w => w.pic && w.cat !== 'q' && !(w.own && w.pic === '⭐'), withPic = allSigned().filter(clear), pp = pool().filter(clear), N = A.S().game.rounds || 8;
+      extra = withPic; list = pp.length >= 3 ? rounds(N * 3).filter(clear).slice(0, N) : shuffle(withPic).slice(0, N);
       while (list.length && list.length < N) list.push(list[list.length % Math.max(1, pp.length || list.length)]);
     }
     else if (id === 'sort') {
@@ -559,15 +561,17 @@
       let cs = shuffle(Object.keys(by)).sort((a, b) => by[b].length - by[a].length).slice(0, 3);
       if (cs.length < 2) { const more = shuffle(WORDS.CATS.map(c => c.id).filter(c => ok(c) && !cs.includes(c) && allSigned().some(w => w.cat === c))).slice(0, 3 - cs.length); cs = cs.concat(more); more.forEach(c => by[c] = allSigned().filter(w => w.cat === c)); }
       cs = shuffle(cs); extra = WORDS.CATS.filter(c => cs.includes(c.id)).sort((a, b) => cs.indexOf(a.id) - cs.indexOf(b.id));
-      const words = shuffle(cs.flatMap(c => by[c])); list = []; for (let i = 0; i < N && words.length; i++) list.push(words[i % words.length]);
+      let words = shuffle(cs.flatMap(c => by[c])); const other = WORDS.WORDS.filter(w => cs.includes(w.cat) && A.hasSign(w.id));
+      { const ok2 = words.filter(w => !other.some(o => o.cat !== w.cat && A.sameSign(o.id, w.id))); if (ok2.length >= 2) words = ok2; } // skip signs that also belong in another basket
+      list = []; for (let i = 0; i < N && words.length; i++) list.push(words[i % words.length]);
     }
     else if (id === 'clock') list = rounds(Math.max(10, (A.S().game.rounds || 8) + 4));
     else list = rounds(A.S().game.rounds || 8);
     G = { id, rnd, list, extra, i: 0, stars: 0, round: { show: showMe, guess, balloons, copy: copyCat, match, bingo, monster, wheel, yesno, train, rocket, fish, pics: picsRound, spot, race, moles, sort: sortIt, clock, frog }[id] };
     if (id === 'sort') G.sorted = {};
-    if (!list.length) { $('main').innerHTML = `<p class="empty">There are no signs to play with yet. Tick some known signs in “Our words”, or choose “All signs” on the Games page.</p><a class="b" href="#games">Back</a>`; return; }
+    if (list.length < (id === 'match' ? 2 : 1)) { $('main').innerHTML = `<p class="empty">There are no signs to play with yet. Tick some known signs in “Our words”, or choose “All signs” on the Games page.</p><a class="b" href="#games" style="margin-top:10px">Back to games</a>`; return; }
     shell(id); G.round();
   }
   window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#game-')) clearAll(); });
-  window.GAMES = { start, pool };
+  window.GAMES = { start, pool, STICKERS };
 })();

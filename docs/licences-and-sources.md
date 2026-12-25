@@ -30,7 +30,8 @@
 ## Software and fonts
 
 - **three.js r128**: MIT licence (`vendor/three.min.js`).
-- **Fredoka** and **Nunito** from Google Fonts: SIL Open Font Licence.
+- **qrcode-generator** (Kazuhiko Arase): MIT licence (`vendor/qrcode.js`), for the sync QR code.
+- **Fredoka** and **Nunito**: SIL Open Font Licence. Copies and the licence text are in `vendor/fonts/`.
 
 ## If this ever goes beyond the family
 

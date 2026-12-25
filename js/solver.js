@@ -79,6 +79,8 @@
   }
 
   const ADJ = { dws: 'ws', dfore: 'fore', dwb: 'wb', delbow: 'elbow', dfwd: 'fwd', dside: 'side', dtwist: 'twist' };
+  /* wrist movements on a key (degrees either side of the solved pose): fore = twist the forearm, wb = nod the wrist, ws = tilt it side to side */
+  const WIG = ['fore', 'wb', 'ws'];
   /* Compile a whole sign description into keyframes. */
   function compileSign(skel, sign) {
     const J = skel.J, root = skel.root, keys = [], report = [];
@@ -107,7 +109,9 @@
           const r = solveArm(J, S, { hs: s.hs || 'flat', target, pt: s.pt, palm: s.palm, fing: s.fing, w: s.w }, prev[S] || prevPose[S]);
           const a = r.a;
           for (const dk in ADJ) if (s[dk]) a[ADJ[dk]] = Math.round(clamp(ADJ[dk], a[ADJ[dk]] + s[dk]));
-          pose[S] = a; prev[S] = a;
+          prev[S] = a; // the next key is solved from the pose without the wrist movement, so it swings evenly either side
+          pose[S] = WIG.some(f => s[f]) ? { ...a } : a;
+          for (const f of WIG) if (s[f]) pose[S][f] = Math.round(clamp(f, a[f] + s[f]));
           report.push({ side: S, dist: +r.dist.toFixed(3), palm: +r.palmDot.toFixed(2), fing: +r.fingDot.toFixed(2) });
         }
         SK.applyArm(J, S, { ...pose[S], hand: SK.hs(pose[S].hand) }); J['sh' + S].updateMatrixWorld(true);
